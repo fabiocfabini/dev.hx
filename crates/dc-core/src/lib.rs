@@ -6,6 +6,7 @@ pub mod engine;
 pub mod jsonc;
 pub mod paths;
 pub mod spec;
+pub mod sync;
 pub mod trust;
 pub mod util;
 
