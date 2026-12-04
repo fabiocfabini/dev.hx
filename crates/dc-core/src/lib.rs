@@ -4,4 +4,5 @@
 pub mod discovery;
 pub mod jsonc;
 pub mod paths;
+pub mod spec;
 pub mod util;
