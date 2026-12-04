@@ -1,0 +1,6 @@
+[workspace]
+members = ["crates/dc-core"]
+resolver = "2"
+
+[profile.release]
+strip = true

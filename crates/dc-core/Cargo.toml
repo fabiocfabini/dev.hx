@@ -1,0 +1,14 @@
+[package]
+name = "dc-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "devcontainer.hx: a Dev Container (devcontainer.json subset) engine over the docker CLI"
+
+[dependencies]
+serde_json = "1"
+tar = { version = "0.4", default-features = false }
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
