@@ -1,0 +1,370 @@
+//! The container editor: an image with the pinned Steel Helix and plugins,
+//! copied once into a named volume that every dev container mounts
+//! read-only at /opt/hx-steel, plus the per-user setup on each entry.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::engine::{exec_args, put_files, Container, Ctx};
+use crate::util::{fnv, hex16, Entry, SyncThemes};
+
+pub const PREFIX: &str = "/opt/hx-steel";
+
+macro_rules! repo_file {
+    ($p:literal) => {
+        (
+            $p,
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../", $p)).as_slice(),
+        )
+    };
+}
+
+/// The Steel Helix fork and Steel revisions the container editor is built
+/// from. STEEL_REV must match the steel-core rev in crates/dc-native/Cargo.toml
+/// (and the one the host Helix was built with): Steel dylibs are tied to it.
+const PINS: &[(&str, &str)] = &[
+    ("HELIX_REPO", "https://github.com/mattwparas/helix.git"),
+    ("HELIX_REV", "6be323a8a3f018a13a7809bd922bb21bc0dcb297"),
+    ("STEEL_REPO", "https://github.com/mattwparas/steel.git"),
+    ("STEEL_REV", "b4c8eb61d75926527ef56a15d61ef09cc7a1bbc2"),
+];
+const DOCKERFILE: &str = include_str!("../assets/editor.Dockerfile");
+
+/// The plugin's own files, as they are copied into the image build context
+/// (under `plugin/`): the Steel sources and the crates forge builds.
+const PLUGIN_FILES: &[(&str, &[u8])] = &[
+    repo_file!("cog.scm"),
+    repo_file!("ui.scm"),
+    repo_file!("term.scm"),
+    repo_file!("native.scm"),
+    repo_file!("Cargo.lock"),
+    repo_file!("crates/dc-core/Cargo.toml"),
+    repo_file!("crates/dc-core/assets/editor.Dockerfile"),
+    repo_file!("crates/dc-core/src/lib.rs"),
+    repo_file!("crates/dc-core/src/discovery.rs"),
+    repo_file!("crates/dc-core/src/editor.rs"),
+    repo_file!("crates/dc-core/src/engine.rs"),
+    repo_file!("crates/dc-core/src/jsonc.rs"),
+    repo_file!("crates/dc-core/src/paths.rs"),
+    repo_file!("crates/dc-core/src/spec.rs"),
+    repo_file!("crates/dc-core/src/sync.rs"),
+    repo_file!("crates/dc-core/src/trust.rs"),
+    repo_file!("crates/dc-core/src/util.rs"),
+    repo_file!("crates/dc-native/Cargo.toml"),
+    repo_file!("crates/dc-native/src/lib.rs"),
+    repo_file!("crates/dc-native/src/keys.rs"),
+    repo_file!("crates/dc-native/src/mouse.rs"),
+];
+
+/// Workspace manifest for the build context (only the plugin's crates).
+const CONTEXT_WORKSPACE: &str = "[workspace]\nmembers = [\"crates/dc-core\", \"crates/dc-native\"]\nresolver = \"2\"\n\n[profile.release]\nstrip = true\n";
+
+/// The pinned revisions, by name.
+pub fn pins() -> BTreeMap<String, String> {
+    PINS.iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// Identifies one editor build: pins + Dockerfile + plugin sources.
+pub fn stamp() -> String {
+    let pins: String = PINS.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+    let mut parts: Vec<&[u8]> = vec![pins.as_bytes(), DOCKERFILE.as_bytes()];
+    for (path, data) in PLUGIN_FILES {
+        parts.push(path.as_bytes());
+        parts.push(data);
+    }
+    hex16(fnv(&parts))[..12].to_string()
+}
+
+pub fn image_tag() -> String {
+    format!("devcontainer-hx-editor:{}", stamp())
+}
+
+pub fn volume_name() -> String {
+    format!("devcontainer-hx-editor-{}", stamp())
+}
+
+/// `--mount` value for dev containers.
+pub fn volume_mount() -> String {
+    format!(
+        "type=volume,source={},target={PREFIX},readonly",
+        volume_name()
+    )
+}
+
+/// The `docker build` context: Dockerfile + plugin/…
+pub fn build_context() -> std::io::Result<Vec<u8>> {
+    let mut entries = vec![
+        Entry::text("Dockerfile", DOCKERFILE, 0o644),
+        Entry::text("plugin/Cargo.toml", CONTEXT_WORKSPACE, 0o644),
+    ];
+    for (path, data) in PLUGIN_FILES {
+        entries.push(Entry {
+            path: format!("plugin/{path}"),
+            data: data.to_vec(),
+            mode: 0o644,
+        });
+    }
+    crate::util::tar(&entries)
+}
+
+/// cargo jobs for the build: about one per 3 GiB of the daemon's memory.
+fn jobs(ctx: &Ctx) -> usize {
+    let mem: u64 = std::process::Command::new(&ctx.docker)
+        .args(["info", "--format", "{{.MemTotal}}"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(4 << 30);
+    ((mem / (3 << 30)) as usize).clamp(1, 8)
+}
+
+fn docker_ok(ctx: &Ctx, args: &[&str]) -> bool {
+    std::process::Command::new(&ctx.docker)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Make sure the editor volume exists and is filled; build the image first
+/// if needed (the slow part: once per machine and plugin version).
+pub fn ensure(ctx: &Ctx) -> Result<String, String> {
+    let volume = volume_name();
+    let check = format!("test -f {PREFIX}/.stamp && test -x {PREFIX}/bin/hx");
+    if docker_ok(ctx, &["volume", "inspect", &volume])
+        && docker_ok(
+            ctx,
+            &[
+                "run",
+                "--rm",
+                "--mount",
+                &volume_mount(),
+                "--entrypoint",
+                "/bin/sh",
+                &image_tag(),
+                "-c",
+                &check,
+            ],
+        )
+    {
+        return Ok(volume);
+    }
+    let tag = image_tag();
+    if !docker_ok(ctx, &["image", "inspect", &tag]) {
+        (ctx.step)("building-editor");
+        let p = pins();
+        let mut cmd = std::process::Command::new(&ctx.docker);
+        cmd.args(["build", "-t", &tag]);
+        for (key, value) in &p {
+            cmd.arg("--build-arg").arg(format!("{key}={value}"));
+        }
+        cmd.arg("--build-arg").arg(format!("JOBS={}", jobs(ctx)));
+        cmd.arg("--build-arg").arg(format!("STAMP={}", stamp()));
+        cmd.arg("-");
+        let context = build_context().map_err(|e| e.to_string())?;
+        ctx.run_logged_pub(&mut cmd, Some(&context))
+            .map_err(|e| format!("building the editor image failed: {e}"))?;
+    }
+    (ctx.step)("installing-editor");
+    // A new named volume is filled with the image's content at /opt/hx-steel.
+    ctx.run_logged_pub(
+        std::process::Command::new(&ctx.docker).args([
+            "run",
+            "--rm",
+            "--mount",
+            &format!("type=volume,source={volume},target={PREFIX}"),
+            &tag,
+            "/opt/hx-steel/bin/hx",
+            "--version",
+        ]),
+        None,
+    )?;
+    Ok(volume)
+}
+
+
+/// The managed init.scm/helix.scm for container users.
+const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n";
+const HELIX_SCM: &str = ";; managed-by: devcontainer.hx\n";
+
+/// Per-entry setup as the remote user: a writable Steel home linking the
+/// volume's plugins, the managed Steel config, and the mirrored host config.
+pub fn setup_user(
+    ctx: &Ctx,
+    c: &Container,
+    host_helix_dir: Option<&Path>,
+    themes: SyncThemes,
+) -> Result<(), String> {
+    (ctx.step)("syncing-config");
+    let script = format!(
+        r#"s="${{XDG_DATA_HOME:-$HOME/.local/share}}/steel"
+mkdir -p "$s/cogs" || exit 1
+for c in {PREFIX}/steel/cogs/*; do
+  n=${{c##*/}}; [ "$n" = helix ] && continue
+  [ -L "$s/cogs/$n" ] || rm -rf "$s/cogs/$n"; ln -sfn "$c" "$s/cogs/$n"
+done
+[ -L "$s/native" ] || rm -rf "$s/native"; ln -sfn {PREFIX}/steel/native "$s/native"
+rm -rf "$s/cached-modules"
+mkdir -p "$HOME/.config/helix""#
+    );
+    crate::engine::exec_capture(ctx, c, &["/bin/sh".into(), "-c".into(), script])?;
+    let mut entries = vec![
+        Entry::text("helix/init.scm", INIT_SCM, 0o644),
+        Entry::text("helix/helix.scm", HELIX_SCM, 0o644),
+    ];
+    if let Some(dir) = host_helix_dir {
+        entries.extend(crate::sync::entries(dir, themes));
+    }
+    put_files(ctx, c, "$HOME/.config", &entries)
+}
+
+/// Environment for the container editor and shells.
+pub fn session_env(c: &Container, host_workspace: &Path) -> BTreeMap<String, String> {
+    let path =
+        c.env.get("PATH").cloned().unwrap_or_else(|| {
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into()
+        });
+    BTreeMap::from([
+        ("PATH".into(), format!("{PREFIX}/bin:{path}")),
+        ("HELIX_RUNTIME".into(), format!("{PREFIX}/runtime")),
+        ("COLORTERM".into(), "truecolor".into()),
+        ("TERM".into(), "xterm-256color".into()),
+        ("HX_DEVCONTAINER".into(), "1".into()),
+        (
+            "HX_DEVCONTAINER_WORKSPACE".into(),
+            c.workspace_folder.clone(),
+        ),
+        (
+            "HX_DEVCONTAINER_HOST_WORKSPACE".into(),
+            host_workspace.display().to_string(),
+        ),
+    ])
+}
+
+/// Full argv (starting with the docker binary) to run the container editor
+/// on `files` (container paths) in a terminal.
+pub fn editor_argv(
+    docker: &str,
+    c: &Container,
+    host_workspace: &Path,
+    files: &[String],
+) -> Vec<String> {
+    let mut argv = vec![docker.to_string(), "exec".into()];
+    let mut hx = vec![format!("{PREFIX}/bin/hx")];
+    hx.extend(files.iter().cloned());
+    argv.extend(exec_args(c, true, &session_env(c, host_workspace), &hx));
+    argv
+}
+
+/// Full argv for a login shell in the container.
+pub fn shell_argv(docker: &str, c: &Container, host_workspace: &Path) -> Vec<String> {
+    let mut argv = vec![docker.to_string(), "exec".into()];
+    let sh = "s=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); [ -x \"$s\" ] || s=/bin/sh; exec \"$s\" -l";
+    argv.extend(exec_args(
+        c,
+        true,
+        &session_env(c, host_workspace),
+        &["/bin/sh".into(), "-c".into(), sh.into()],
+    ));
+    argv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every plugin source must be in the image build context, or the image
+    /// ships without the native library (forge doesn't fail on a broken dylib).
+    #[test]
+    fn build_context_has_every_plugin_source() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut want = Vec::new();
+        for dir in ["", "crates/dc-core/src", "crates/dc-native/src"] {
+            for e in std::fs::read_dir(repo.join(dir)).unwrap() {
+                let name = e.unwrap().file_name().into_string().unwrap();
+                let ext = if dir.is_empty() { ".scm" } else { ".rs" };
+                if name.ends_with(ext) {
+                    want.push(if dir.is_empty() {
+                        name
+                    } else {
+                        format!("{dir}/{name}")
+                    });
+                }
+            }
+        }
+        let have: Vec<&str> = PLUGIN_FILES.iter().map(|(p, _)| *p).collect();
+        for w in &want {
+            assert!(have.contains(&w.as_str()), "{w} missing from PLUGIN_FILES");
+        }
+    }
+
+    #[test]
+    fn steel_pin_matches_the_native_library() {
+        let manifest = include_str!("../../dc-native/Cargo.toml");
+        assert!(
+            manifest.contains(&pins()["STEEL_REV"][..]),
+            "STEEL_REV must equal the steel-core rev in crates/dc-native/Cargo.toml"
+        );
+    }
+
+    #[test]
+    fn pins_and_stamp() {
+        let p = pins();
+        assert!(p["HELIX_REV"].len() == 40 && p["STEEL_REV"].len() == 40);
+        assert_eq!(stamp(), stamp());
+        assert_eq!(stamp().len(), 12);
+        assert!(volume_mount().ends_with("target=/opt/hx-steel,readonly"));
+    }
+
+    #[test]
+    fn build_context_has_dockerfile_and_plugin() {
+        let tar = build_context().unwrap();
+        let mut ar = tar::Archive::new(tar.as_slice());
+        let names: Vec<String> = ar
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().display().to_string())
+            .collect();
+        for want in [
+            "Dockerfile",
+            "plugin/Cargo.toml",
+            "plugin/cog.scm",
+            "plugin/term.scm",
+            "plugin/crates/dc-native/src/lib.rs",
+        ] {
+            assert!(
+                names.iter().any(|n| n == want),
+                "{want} missing from {names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn editor_argv_runs_hx_with_session_env() {
+        let c = Container {
+            id: "cid".into(),
+            remote_user: "dev".into(),
+            workspace_folder: "/workspaces/p".into(),
+            env: BTreeMap::from([("PATH".into(), "/usr/bin".into())]),
+            created: false,
+            config_changed: false,
+        };
+        let a = editor_argv(
+            "docker",
+            &c,
+            Path::new("/home/me/p"),
+            &["app/main.py:3".into()],
+        );
+        assert_eq!(&a[..4], ["docker", "exec", "-i", "-t"]);
+        assert!(a.contains(&"PATH=/opt/hx-steel/bin:/usr/bin".to_string()));
+        assert!(a.contains(&"HX_DEVCONTAINER=1".to_string()));
+        assert_eq!(
+            &a[a.len() - 3..],
+            ["cid", "/opt/hx-steel/bin/hx", "app/main.py:3"]
+        );
+    }
+}

@@ -2,6 +2,7 @@
 //! plus workspace discovery, trust and Helix config sync. No Steel here.
 
 pub mod discovery;
+pub mod editor;
 pub mod engine;
 pub mod jsonc;
 pub mod paths;
