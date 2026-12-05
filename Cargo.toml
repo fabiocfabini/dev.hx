@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/dc-core"]
+members = ["crates/dc-core", "crates/dc-native"]
 resolver = "2"
 
 [profile.release]

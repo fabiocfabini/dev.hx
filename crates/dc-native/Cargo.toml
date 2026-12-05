@@ -1,0 +1,19 @@
+[package]
+name = "dc-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "devcontainer.hx native Steel module: container engine + embedded terminal"
+
+[lib]
+name = "dc_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dc-core = { path = "../dc-core" }
+# Must be the exact steel revision (and features) the Helix fork links, or
+# the dylib's ABI won't match: see PINS STEEL_REV and the fork's Cargo.toml.
+steel-core = { git = "https://github.com/mattwparas/steel.git", rev = "b4c8eb61d75926527ef56a15d61ef09cc7a1bbc2", features = ["anyhow", "dylibs", "sync", "biased", "imbl"] }
+abi_stable = "0.11.1"
+portable-pty = "0.8"
+vt100 = "0.15"
