@@ -153,6 +153,7 @@ pub fn ensure(ctx: &Ctx) -> Result<String, String> {
             ],
         )
     {
+        prune_outdated(ctx);
         return Ok(volume);
     }
     let tag = image_tag();
@@ -185,9 +186,68 @@ pub fn ensure(ctx: &Ctx) -> Result<String, String> {
         ]),
         None,
     )?;
+    prune_outdated(ctx);
     Ok(volume)
 }
 
+/// Remove editor images and volumes of other stamps. A volume still mounted
+/// by some container can't be removed; it goes once that container is
+/// recreated (the engine recreates containers that lack the current volume).
+fn prune_outdated(ctx: &Ctx) {
+    let list = |args: &[&str]| -> Vec<String> {
+        std::process::Command::new(&ctx.docker)
+            .args(args)
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let quiet = |args: &[&str]| {
+        let _ = std::process::Command::new(&ctx.docker)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    };
+    let current = stamp();
+    let volumes = list(&[
+        "volume",
+        "ls",
+        "-q",
+        "--filter",
+        "name=devcontainer-hx-editor-",
+    ]);
+    for v in outdated(&volumes, "devcontainer-hx-editor-", &current) {
+        quiet(&["volume", "rm", &v]);
+    }
+    let tags = list(&[
+        "image",
+        "ls",
+        "devcontainer-hx-editor",
+        "--format",
+        "{{.Tag}}",
+    ]);
+    for t in outdated(&tags, "", &current) {
+        quiet(&["image", "rm", &format!("devcontainer-hx-editor:{t}")]);
+    }
+}
+
+/// Names `prefix<stamp>` (12 hex digits) whose stamp isn't `current`.
+fn outdated(names: &[String], prefix: &str, current: &str) -> Vec<String> {
+    names
+        .iter()
+        .filter(|n| {
+            n.strip_prefix(prefix).is_some_and(|s| {
+                s.len() == 12 && s.chars().all(|c| c.is_ascii_hexdigit()) && s != current
+            })
+        })
+        .cloned()
+        .collect()
+}
 
 /// The managed init.scm/helix.scm for container users.
 const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n(require \"devcontainer-hx/devcontainer.scm\")\n";
@@ -304,6 +364,22 @@ mod tests {
         for w in &want {
             assert!(have.contains(&w.as_str()), "{w} missing from PLUGIN_FILES");
         }
+    }
+
+    #[test]
+    fn outdated_keeps_current_and_foreign_names() {
+        let names: Vec<String> = [
+            "devcontainer-hx-editor-37a8a6a1e9e1",
+            "devcontainer-hx-editor-7f482fad10d4",
+            "devcontainer-hx-6be323a8a3f0",
+            "devcontainer-hx-editor-mine",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            outdated(&names, "devcontainer-hx-editor-", "7f482fad10d4"),
+            vec!["devcontainer-hx-editor-37a8a6a1e9e1".to_string()]
+        );
     }
 
     #[test]
