@@ -53,6 +53,7 @@ const PLUGIN_FILES: &[(&str, &[u8])] = &[
     repo_file!("crates/dc-native/Cargo.toml"),
     repo_file!("crates/dc-native/src/lib.rs"),
     repo_file!("crates/dc-native/src/keys.rs"),
+    repo_file!("crates/dc-native/src/engine_ffi.rs"),
     repo_file!("crates/dc-native/src/mouse.rs"),
 ];
 

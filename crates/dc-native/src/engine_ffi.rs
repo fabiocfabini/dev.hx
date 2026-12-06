@@ -1,0 +1,239 @@
+//! Container operations for the plugin: discovery, trust, state, and a
+//! background start job that Scheme polls (step / done / error).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use dc_core::engine::{self, Container, Ctx, UpOptions};
+use dc_core::util::SyncThemes;
+use steel::rvals::Custom;
+
+
+pub fn state_dir() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
+                .join(".local/state")
+        })
+        .join("devcontainer.hx")
+}
+
+pub fn log_path(root: &str) -> String {
+    state_dir()
+        .join("logs")
+        .join(format!(
+            "{}.log",
+            dc_core::util::workspace_id(Path::new(root))
+        ))
+        .display()
+        .to_string()
+}
+
+fn docker() -> PathBuf {
+    std::env::var_os("DOCKER")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "docker".into())
+}
+
+fn host_ids() -> Option<(u32, u32)> {
+    let id = |flag: &str| -> Option<u32> {
+        let o = std::process::Command::new("id").arg(flag).output().ok()?;
+        String::from_utf8_lossy(&o.stdout).trim().parse().ok()
+    };
+    Some((id("-u")?, id("-g")?))
+}
+
+fn spec_for(root: &str) -> Result<dc_core::spec::Spec, String> {
+    let root = Path::new(root);
+    let cfg =
+        dc_core::discovery::config_in(root).ok_or("no devcontainer.json in this workspace")?;
+    dc_core::spec::load(root, &cfg, &|k| std::env::var(k).ok())
+}
+
+pub fn find_root(cwd: String) -> Option<String> {
+    dc_core::discovery::find_root(Path::new(&cwd)).map(|p| p.display().to_string())
+}
+
+pub fn config_file(root: String) -> Option<String> {
+    dc_core::discovery::config_in(Path::new(&root)).map(|p| p.display().to_string())
+}
+
+pub fn trusted(root: String) -> bool {
+    dc_core::trust::TrustStore::new(&state_dir()).is_trusted(Path::new(&root))
+}
+
+pub fn trust(root: String) -> bool {
+    dc_core::trust::TrustStore::new(&state_dir())
+        .add(Path::new(&root))
+        .is_ok()
+}
+
+/// "absent" | "running" | "stopped", with "-changed" when the config
+/// changed since the container was created; "error: …" on failure.
+pub fn container_state(root: String) -> String {
+    let spec = match spec_for(&root) {
+        Ok(s) => s,
+        Err(e) => return format!("error: {e}"),
+    };
+    let log = PathBuf::from(log_path(&root));
+    let ctx = Ctx {
+        docker: docker(),
+        log: &log,
+        step: &|_| {},
+        host_ids: None,
+    };
+    match engine::find(&ctx, &spec) {
+        Ok(None) => "absent".into(),
+        Ok(Some(e)) => {
+            let base = if e.running { "running" } else { "stopped" };
+            let changed =
+                !e.config_hash.is_empty() && e.config_hash != dc_core::spec::config_hash(&spec);
+            if changed {
+                format!("{base}-changed")
+            } else {
+                base.into()
+            }
+        }
+        Err(e) => format!("error: {e}"),
+    }
+}
+
+#[derive(Default)]
+struct JobState {
+    step: String,
+    done: bool,
+    error: Option<String>,
+    container: Option<Container>,
+}
+
+#[derive(Clone)]
+pub struct Job {
+    root: String,
+    state: Arc<Mutex<JobState>>,
+}
+
+impl Custom for Job {}
+
+/// Start (or reuse) the container in the background. mode: "attach" |
+/// "rebuild" | "no-cache".
+pub fn start(root: String, mode: String) -> Job {
+    let state = Arc::new(Mutex::new(JobState {
+        step: "starting".into(),
+        ..Default::default()
+    }));
+    let job = Job {
+        root: root.clone(),
+        state: state.clone(),
+    };
+    std::thread::spawn(move || {
+        let st = state.clone();
+        let result = run_start(&root, &mode, &move |s: &str| {
+            st.lock().unwrap().step = s.to_string()
+        });
+        let mut s = state.lock().unwrap();
+        match result {
+            Ok(c) => s.container = Some(c),
+            Err(e) => s.error = Some(e),
+        }
+        s.done = true;
+    });
+    job
+}
+
+fn run_start(root: &str, mode: &str, step: &(dyn Fn(&str) + Sync)) -> Result<Container, String> {
+    let log = PathBuf::from(log_path(root));
+    if let Some(dir) = log.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&log, format!("devcontainer.hx: {mode} {root}\n"));
+    let spec = spec_for(root)?;
+    let ctx = Ctx {
+        docker: docker(),
+        log: &log,
+        step,
+        host_ids: host_ids(),
+    };
+    dc_core::editor::ensure(&ctx)?;
+    let opts = UpOptions {
+        rebuild: mode == "rebuild",
+        no_cache: mode == "no-cache",
+        extra_mounts: vec![dc_core::editor::volume_mount()],
+    };
+    let c = engine::up(&ctx, &spec, &opts)?;
+    let helix = dc_core::sync::host_helix_dir();
+    dc_core::editor::setup_user(&ctx, &c, Some(&helix), SyncThemes::Current)?;
+    engine::attach(&ctx, &spec, &c)?;
+    step("ready");
+    Ok(c)
+}
+
+impl Job {
+    pub fn step(&self) -> String {
+        self.state.lock().unwrap().step.clone()
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.state.lock().unwrap().done
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.state.lock().unwrap().error.clone()
+    }
+
+    pub fn config_changed(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .container
+            .as_ref()
+            .is_some_and(|c| c.config_changed)
+    }
+
+    /// argv for the container editor; `files` are host paths (with optional
+    /// :line:col), mapped into the container.
+    pub fn editor_argv(&self, files: Vec<String>) -> Vec<String> {
+        let s = self.state.lock().unwrap();
+        let Some(c) = &s.container else {
+            return Vec::new();
+        };
+        let root = Path::new(&self.root);
+        let mapped: Vec<String> = files
+            .iter()
+            .filter_map(|f| map_path(root, &c.workspace_folder, f))
+            .collect();
+        dc_core::editor::editor_argv(&docker().display().to_string(), c, root, &mapped)
+    }
+
+    pub fn shell_argv(&self) -> Vec<String> {
+        let s = self.state.lock().unwrap();
+        let Some(c) = &s.container else {
+            return Vec::new();
+        };
+        dc_core::editor::shell_argv(&docker().display().to_string(), c, Path::new(&self.root))
+    }
+}
+
+/// `/host/root/a/b.rs:3:1` → `/workspaces/root/a/b.rs:3:1`.
+pub fn map_path(root: &Path, remote_root: &str, file: &str) -> Option<String> {
+    let (path, suffix) = dc_core::paths::split_position(file, root);
+    let rel = dc_core::paths::rel_path(root, root, Path::new(&path))?;
+    Some(dc_core::paths::remote_path(remote_root, &rel) + &suffix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_host_paths_into_the_container() {
+        let root = Path::new("/home/me/proj");
+        assert_eq!(
+            map_path(root, "/workspaces/proj", "/home/me/proj/app/main.py:3:1").as_deref(),
+            Some("/workspaces/proj/app/main.py:3:1")
+        );
+        assert_eq!(map_path(root, "/workspaces/proj", "/etc/passwd"), None);
+    }
+}

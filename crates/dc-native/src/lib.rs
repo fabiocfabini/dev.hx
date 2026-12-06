@@ -1,4 +1,4 @@
-//! devcontainer.hx native module: a PTY
+//! devcontainer.hx native module: the container engine (dc-core) and a PTY
 //! plus VT100 screen that a Steel component draws inside Helix. Exposed to Scheme as
 //! `devcontainer-hx/native` via `#%require-dylib "libdc_native"`.
 
@@ -10,6 +10,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use steel::rvals::Custom;
 use steel::steel_vm::ffi::{FFIModule, FFIValue, RegisterFFIFn};
 
+pub mod engine_ffi;
 pub mod keys;
 pub mod mouse;
 
@@ -26,7 +27,20 @@ fn create_module() -> FFIModule {
         .register_fn("term-exit-code", Term::exit_code)
         .register_fn("term-cursor", Term::cursor)
         .register_fn("term-runs", Term::runs)
-        .register_fn("term-kill!", Term::kill);
+        .register_fn("term-kill!", Term::kill)
+        .register_fn("dc-find-root", engine_ffi::find_root)
+        .register_fn("dc-config-file", engine_ffi::config_file)
+        .register_fn("dc-trusted?", engine_ffi::trusted)
+        .register_fn("dc-trust!", engine_ffi::trust)
+        .register_fn("dc-state", engine_ffi::container_state)
+        .register_fn("dc-log-path", |root: String| engine_ffi::log_path(&root))
+        .register_fn("dc-start", engine_ffi::start)
+        .register_fn("dc-job-step", engine_ffi::Job::step)
+        .register_fn("dc-job-done?", engine_ffi::Job::is_done)
+        .register_fn("dc-job-error", engine_ffi::Job::error)
+        .register_fn("dc-job-config-changed?", engine_ffi::Job::config_changed)
+        .register_fn("dc-job-editor-argv", engine_ffi::Job::editor_argv)
+        .register_fn("dc-job-shell-argv", engine_ffi::Job::shell_argv);
     module
 }
 

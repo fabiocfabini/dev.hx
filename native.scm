@@ -8,7 +8,20 @@
                           term-exit-code
                           term-cursor
                           term-runs
-                          term-kill!))
+                          term-kill!
+                          dc-find-root
+                          dc-config-file
+                          dc-trusted?
+                          dc-trust!
+                          dc-state
+                          dc-log-path
+                          dc-start
+                          dc-job-step
+                          dc-job-done?
+                          dc-job-error
+                          dc-job-config-changed?
+                          dc-job-editor-argv
+                          dc-job-shell-argv))
 
 (provide term-spawn
          term-key!
@@ -18,4 +31,17 @@
          term-exit-code
          term-cursor
          term-runs
-         term-kill!)
+         term-kill!
+         dc-find-root
+         dc-config-file
+         dc-trusted?
+         dc-trust!
+         dc-state
+         dc-log-path
+         dc-start
+         dc-job-step
+         dc-job-done?
+         dc-job-error
+         dc-job-config-changed?
+         dc-job-editor-argv
+         dc-job-shell-argv)
