@@ -21,6 +21,7 @@ fn create_module() -> FFIModule {
     module
         .register_fn("term-spawn", Term::spawn)
         .register_fn("term-key!", Term::key)
+        .register_fn("term-mouse!", Term::mouse)
         .register_fn("term-take-request!", Term::take_request)
         .register_fn("dc-request-host!", host_request)
         .register_fn("term-paste!", Term::paste)
@@ -173,6 +174,26 @@ impl Term {
         let mut s = self.0.lock().unwrap();
         let app_cursor = s.parser.screen().application_cursor();
         let bytes = keys::encode(&name, ch.chars().next(), mods as u8, app_cursor);
+        if bytes.is_empty() {
+            return false;
+        }
+        s.writer.write_all(&bytes).is_ok() && s.writer.flush().is_ok()
+    }
+
+    /// `(term-mouse! t kind row col mods)`: kind as Helix's `event-mouse-kind`,
+    /// row/col 0-based inside the terminal. #f when the program didn't ask
+    /// for mouse reports (or not for this kind).
+    fn mouse(&self, kind: isize, row: isize, col: isize, mods: isize) -> bool {
+        let mut s = self.0.lock().unwrap();
+        let screen = s.parser.screen();
+        let bytes = mouse::encode(
+            kind as u8,
+            row.max(0) as u16,
+            col.max(0) as u16,
+            mods as u8,
+            screen.mouse_protocol_mode(),
+            screen.mouse_protocol_encoding(),
+        );
         if bytes.is_empty() {
             return false;
         }

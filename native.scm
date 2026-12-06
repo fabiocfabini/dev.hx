@@ -2,6 +2,7 @@
 (#%require-dylib "libdc_native"
                  (only-in term-spawn
                           term-key!
+                          term-mouse!
                           term-take-request!
                           dc-request-host!
                           term-paste!
@@ -27,6 +28,7 @@
 
 (provide term-spawn
          term-key!
+         term-mouse!
          term-take-request!
          dc-request-host!
          term-paste!

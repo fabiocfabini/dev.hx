@@ -17,7 +17,7 @@
 ;; term: native handle; on-exit: (lambda (code) ...); shown?: component
 ;; pushed; idle: polls without output; layout: 'full | 'pane; name: the
 ;; component name.
-(struct TermView (term on-exit shown? idle layout name) #:mutable)
+(struct TermView (term on-exit shown? idle layout name rect) #:mutable)
 
 ;; The reserved host key: a character pressed with Ctrl.
 (define *host-key* #\\)
@@ -55,6 +55,7 @@
          [s (let ([c (->color bg)]) (if c (style-bg s c) s))]
          [s (if (flag? flags 1) (style-with-bold s) s)]
          [s (if (flag? flags 2) (style-with-italics s) s)]
+         [s (if (flag? flags 4) (style-underline-style s Underline/Line) s)]
          [s (if (flag? flags 8) (style-with-reversed s) s)])
     s))
 
@@ -73,6 +74,7 @@
 (define (render state rect buf)
   (define t (TermView-term state))
   (define r (term-rect state rect))
+  (set-TermView-rect! state r)
   (when (equal? (TermView-layout state) 'pane)
     (let ([p (pane-rect rect)]
           [title-style (theme-scope-ref "ui.statusline")])
@@ -151,6 +153,14 @@
   (define t (TermView-term state))
   (cond
     [(paste-event? event) (term-paste! t (paste-event-string event))]
+    [(mouse-event? event)
+     (let ([kind (event-mouse-kind event)]
+           [r (TermView-rect state)])
+       (when (and kind r)
+         (let ([row (- (event-mouse-row event) (area-y r))]
+               [col (- (event-mouse-col event) (area-x r))])
+           (when (and (>= row 0) (>= col 0) (< row (area-height r)) (< col (area-width r)))
+             (term-mouse! t kind row col (or (key-event-modifier event) 0))))))]
     [(key-event? event)
      (let ([ch (key-event-char event)]
            [mods (or (key-event-modifier event) 0)])
@@ -199,7 +209,7 @@
 ;;@doc
 ;; Run argv in a full-screen embedded terminal. on-exit gets the exit code.
 (define (term-open! argv on-exit)
-  (define state (TermView (term-spawn argv 24 80) on-exit #f 0 'full "devcontainer-term"))
+  (define state (TermView (term-spawn argv 24 80) on-exit #f 0 'full "devcontainer-term" #f))
   (show! state)
   (poll! state))
 
@@ -222,7 +232,8 @@
                          #f
                          0
                          'pane
-                         "devcontainer-shell"))
+                         "devcontainer-shell"
+                         #f))
          (show! *pane*)
          (poll! *pane*)))]))
 
