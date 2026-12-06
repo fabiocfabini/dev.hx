@@ -250,7 +250,7 @@ fn outdated(names: &[String], prefix: &str, current: &str) -> Vec<String> {
 }
 
 /// The managed init.scm/helix.scm for container users.
-const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n(require \"devcontainer-hx/devcontainer.scm\")\n";
+const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n(require \"devcontainer-hx/devcontainer.scm\")\n(devcontainer-keymap-from-env!)\n";
 const HELIX_SCM: &str = ";; managed-by: devcontainer.hx\n";
 
 /// Per-entry setup as the remote user: a writable Steel home linking the
@@ -308,17 +308,23 @@ pub fn session_env(c: &Container, host_workspace: &Path) -> BTreeMap<String, Str
 }
 
 /// Full argv (starting with the docker binary) to run the container editor
-/// on `files` (container paths) in a terminal.
+/// on `files` (container paths) in a terminal. `keymap` is the prefix key of
+/// the optional keymap the host uses; the container editor binds the same.
 pub fn editor_argv(
     docker: &str,
     c: &Container,
     host_workspace: &Path,
     files: &[String],
+    keymap: Option<&str>,
 ) -> Vec<String> {
     let mut argv = vec![docker.to_string(), "exec".into()];
     let mut hx = vec![format!("{PREFIX}/bin/hx")];
     hx.extend(files.iter().cloned());
-    argv.extend(exec_args(c, true, &session_env(c, host_workspace), &hx));
+    let mut env = session_env(c, host_workspace);
+    if let Some(k) = keymap {
+        env.insert("HX_DEVCONTAINER_KEYMAP".into(), k.into());
+    }
+    argv.extend(exec_args(c, true, &env, &hx));
     argv
 }
 
@@ -438,8 +444,10 @@ mod tests {
             &c,
             Path::new("/home/me/p"),
             &["app/main.py:3".into()],
+            Some("x"),
         );
         assert_eq!(&a[..4], ["docker", "exec", "-i", "-t"]);
+        assert!(a.contains(&"HX_DEVCONTAINER_KEYMAP=x".to_string()));
         assert!(a.contains(&"PATH=/opt/hx-steel/bin:/usr/bin".to_string()));
         assert!(a.contains(&"HX_DEVCONTAINER=1".to_string()));
         assert_eq!(

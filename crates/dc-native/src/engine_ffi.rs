@@ -8,6 +8,14 @@ use dc_core::engine::{self, Container, Ctx, UpOptions};
 use dc_core::util::SyncThemes;
 use steel::rvals::Custom;
 
+/// Prefix key of the optional keymap (`devcontainer-keymap!`), handed to the
+/// container editor so it binds the same keys.
+static KEYMAP: Mutex<Option<String>> = Mutex::new(None);
+
+/// `(dc-set-keymap-prefix! "x")`
+pub fn set_keymap_prefix(prefix: String) {
+    *KEYMAP.lock().unwrap() = Some(prefix);
+}
 
 pub fn state_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
@@ -204,7 +212,14 @@ impl Job {
             .iter()
             .filter_map(|f| map_path(root, &c.workspace_folder, f))
             .collect();
-        dc_core::editor::editor_argv(&docker().display().to_string(), c, root, &mapped)
+        let keymap = KEYMAP.lock().unwrap().clone();
+        dc_core::editor::editor_argv(
+            &docker().display().to_string(),
+            c,
+            root,
+            &mapped,
+            keymap.as_deref(),
+        )
     }
 
     pub fn shell_argv(&self) -> Vec<String> {

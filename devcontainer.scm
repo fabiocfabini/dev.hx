@@ -16,6 +16,8 @@
 ;;                            #:default-action 'ask   ; 'ask | 'attach
 ;;                            #:notifications #t
 ;;                            #:shell-key #\\)      ; C-<key> toggles the shell pane
+;; Optional keymap, Space x <key> (or another prefix under Space):
+;;   (devcontainer-keymap!)                 ; or (devcontainer-keymap! #:prefix "d")
 ;; With the default key the plugin also binds C-\ in the host editor's
 ;; normal mode; with another key, bind it yourself, e.g.
 ;;   (keymap (global) (normal (C-t ":devcontainer-shell")))
@@ -38,6 +40,8 @@
          devcontainer-config
          devcontainer-log
          devcontainer-configure!
+         devcontainer-keymap!
+         devcontainer-keymap-from-env!
          inside-devcontainer?)
 
 ;; ---------------------------------------------------------------------------
@@ -306,6 +310,35 @@
     (if (and log (is-file? log))
         (helix.open log)
         (dc-notify "No dev container log yet." #:severity 'warning))))
+
+;; ---------------------------------------------------------------------------
+;; Optional keymap
+
+;;@doc
+;; Bind the commands under Space <prefix> (default Space x) in normal mode:
+;; o reopen, s shell, r rebuild, l reopen-local, i status, g log, c config.
+;; The container editor gets the same keys.
+(define (devcontainer-keymap! #:prefix [prefix "x"])
+  (dc-set-keymap-prefix! prefix)
+  (add-global-keybinding
+   (hash "normal"
+         (hash "space"
+               (hash prefix
+                     (hash "o" ":devcontainer-reopen"
+                           "s" ":devcontainer-shell"
+                           "r" ":devcontainer-rebuild"
+                           "l" ":devcontainer-reopen-local"
+                           "i" ":devcontainer-status"
+                           "g" ":devcontainer-log"
+                           "c" ":devcontainer-config"))))))
+
+;;@doc
+;; Used by the container editor's managed init.scm: bind the keymap when the
+;; host editor uses it (HX_DEVCONTAINER_KEYMAP holds its prefix).
+(define (devcontainer-keymap-from-env!)
+  (let ([prefix (dc-env "HX_DEVCONTAINER_KEYMAP")])
+    (when (and prefix (not (equal? prefix "")))
+      (devcontainer-keymap! #:prefix prefix))))
 
 ;; ---------------------------------------------------------------------------
 ;; Start-up: badge and the "this folder has a Dev Container" hint
