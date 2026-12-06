@@ -262,10 +262,12 @@ pub fn editor_argv(
     argv
 }
 
-/// Full argv for a login shell in the container.
+/// Full argv for an interactive shell in the container. Not a login shell:
+/// the session env already holds the probed login env (with the image's PATH
+/// entries merged back), and /etc/profile would reset PATH again.
 pub fn shell_argv(docker: &str, c: &Container, host_workspace: &Path) -> Vec<String> {
     let mut argv = vec![docker.to_string(), "exec".into()];
-    let sh = "s=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); [ -x \"$s\" ] || s=/bin/sh; exec \"$s\" -l";
+    let sh = "s=$(getent passwd \"$(id -un)\" 2>/dev/null | cut -d: -f7); [ -x \"$s\" ] || s=/bin/sh; exec \"$s\" -i";
     argv.extend(exec_args(
         c,
         true,

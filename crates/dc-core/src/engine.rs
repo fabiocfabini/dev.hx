@@ -465,6 +465,21 @@ fn probe_env(ctx: &Ctx, c: &Container, mode: &str) -> BTreeMap<String, String> {
     parse_env_probe(&out.stdout)
 }
 
+/// Login shells often reset PATH (Debian's /etc/profile does), dropping
+/// entries the image set with `ENV PATH=...`, such as a venv. Put the image's
+/// entries the shell dropped in front, in the image's order, then the shell's.
+pub fn merge_path(probed: &str, image: &str) -> String {
+    let have: Vec<&str> = probed.split(':').collect();
+    let mut out: Vec<&str> = Vec::new();
+    for p in image.split(':') {
+        if !p.is_empty() && !have.contains(&p) && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out.extend(have.into_iter().filter(|p| !p.is_empty()));
+    out.join(":")
+}
+
 pub fn parse_env_probe(out: &[u8]) -> BTreeMap<String, String> {
     let text = String::from_utf8_lossy(out);
     let Some(start) = text.find("DCHXENV\0") else {
@@ -577,6 +592,10 @@ pub fn up(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<Container, String>
     };
     (ctx.step)("probing");
     let mut env = probe_env(ctx, &c, &spec.user_env_probe);
+    if let (Some(probed), Some(image)) = (env.get("PATH"), container_env.get("PATH")) {
+        let merged = merge_path(probed, image);
+        env.insert("PATH".into(), merged);
+    }
     env.extend(resolve_remote_env(spec, &container_env));
     c.env = env;
     if created {
@@ -762,6 +781,17 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         assert_eq!(a, expected);
+    }
+
+    #[test]
+    fn merge_path_keeps_image_entries_the_login_shell_dropped() {
+        let image = "/opt/venv/bin:/usr/local/bin:/usr/bin:/bin";
+        let login = "/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin";
+        assert_eq!(
+            merge_path(login, image),
+            "/opt/venv/bin:/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin"
+        );
+        assert_eq!(merge_path(image, image), image);
     }
 
     #[test]
