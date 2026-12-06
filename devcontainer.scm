@@ -14,11 +14,16 @@
 ;; Optional configuration:
 ;;   (devcontainer-configure! #:on-open 'toast        ; 'toast | 'ask | 'nothing
 ;;                            #:default-action 'ask   ; 'ask | 'attach
-;;                            #:notifications #t)
+;;                            #:notifications #t
+;;                            #:shell-key #\\)      ; C-<key> toggles the shell pane
+;; With the default key the plugin also binds C-\ in the host editor's
+;; normal mode; with another key, bind it yourself, e.g.
+;;   (keymap (global) (normal (C-t ":devcontainer-shell")))
 
 (require "helix/misc.scm")
 (require "helix/editor.scm")
 (require "helix/static.scm")
+(require "helix/keymaps.scm")
 (require-builtin helix/components)
 (require (prefix-in helix. "helix/commands.scm"))
 (require "devcontainer-hx/ui.scm")
@@ -29,6 +34,7 @@
          devcontainer-rebuild
          devcontainer-reopen-local
          devcontainer-status
+         devcontainer-shell
          devcontainer-config
          devcontainer-log
          devcontainer-configure!
@@ -39,12 +45,16 @@
 
 (define *on-open* 'toast)
 (define *default-action* 'ask)
+(define *shell-key* #\\)
 
 ;;@doc
 ;; Configure devcontainer.hx (all keys optional).
 (define (devcontainer-configure! #:on-open [on-open *on-open*]
                                  #:default-action [default-action *default-action*]
-                                 #:notifications [notifications #t])
+                                 #:notifications [notifications #t]
+                                 #:shell-key [shell-key #\\])
+  (set! *shell-key* shell-key)
+  (term-set-host-key! shell-key)
   (set! *on-open* on-open)
   (set! *default-action* default-action)
   (dc-notifications-enabled! notifications))
@@ -266,6 +276,17 @@
    #:duration 8000))
 
 ;;@doc
+;; Show or hide a login shell in this project's dev container, docked at the
+;; bottom (C-\ does the same, also from inside the container editor). The
+;; container must have been opened with :devcontainer-reopen.
+(define (devcontainer-shell)
+  (cond
+    [(inside-devcontainer?) (dc-notify "Already inside the dev container." #:severity 'warning)]
+    [(not (and *job* (dc-job-done? *job*) (not (dc-job-error *job*))))
+     (dc-notify "Open the dev container first (:devcontainer-reopen)." #:severity 'warning)]
+    [else (term-pane-toggle! (lambda () (as-list (dc-job-shell-argv *job*))))]))
+
+;;@doc
 ;; Open the resolved devcontainer.json in a buffer.
 (define (devcontainer-config)
   (let* ([root (workspace-root)]
@@ -288,6 +309,10 @@
 
 (define (on-start!)
   (push-status-element! 'left (badge-element))
+  (term-set-host-key-handler! devcontainer-shell)
+  ;; C-\ arrives as C-4 from most terminals (legacy encoding).
+  (when (and (not (inside-devcontainer?)) (equal? *shell-key* #\\))
+    (keymap (global) (normal (C-4 ":devcontainer-shell"))))
   (cond
     [(inside-devcontainer?)
      (dc-notify (string-append "Dev Container ready: "

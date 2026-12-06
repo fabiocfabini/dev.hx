@@ -1,14 +1,35 @@
-;; devcontainer.hx embedded terminal: draws a dc-native PTY inside Helix.
+;; devcontainer.hx embedded terminal: draws a dc-native PTY inside Helix,
+;; either full screen (the container editor) or as a pane docked at the
+;; bottom (the shell). One reserved key (C-\ by default) toggles the shell
+;; pane from anywhere, including from inside the container editor.
 (require-builtin helix/components)
 (require "helix/misc.scm")
 (require "helix/editor.scm")
 
 (require "devcontainer-hx/native.scm")
 
-(provide term-open!)
+(provide term-open!
+         term-pane-toggle!
+         term-pane-close!
+         term-set-host-key!
+         term-set-host-key-handler!)
 
-;; term: the native handle; on-exit: (lambda (code) ...); open?: still shown.
-(struct TermView (term on-exit open? idle) #:mutable)
+;; term: native handle; on-exit: (lambda (code) ...); shown?: component
+;; pushed; idle: polls without output; layout: 'full | 'pane; name: the
+;; component name.
+(struct TermView (term on-exit shown? idle layout name) #:mutable)
+
+;; The reserved host key: a character pressed with Ctrl.
+(define *host-key* #\\)
+(define *host-key-handler* (lambda () void))
+
+;;@doc
+;; Change the reserved key (a character used with Ctrl), e.g. #\t for C-t.
+(define (term-set-host-key! ch)
+  (set! *host-key* ch))
+
+(define (term-set-host-key-handler! f)
+  (set! *host-key-handler* f))
 
 (define (nth v i)
   (if (vector? v) (vector-ref v i) (list-ref v i)))
@@ -37,24 +58,52 @@
          [s (if (flag? flags 8) (style-with-reversed s) s)])
     s))
 
+;; The pane takes the bottom 40% (at least 6 rows); its first row is a title.
+(define (pane-rect rect)
+  (let* ([h (area-height rect)]
+         [ph (min h (max 6 (quotient (* h 2) 5)))])
+    (area (area-x rect) (+ (area-y rect) (- h ph)) (area-width rect) ph)))
+
+(define (term-rect state rect)
+  (if (equal? (TermView-layout state) 'pane)
+      (let ([p (pane-rect rect)])
+        (area (area-x p) (+ 1 (area-y p)) (area-width p) (max 1 (- (area-height p) 1))))
+      rect))
+
 (define (render state rect buf)
   (define t (TermView-term state))
-  (term-resize! t (area-height rect) (area-width rect))
-  (buffer/clear buf rect)
-  (define x0 (area-x rect))
-  (define y0 (area-y rect))
-  (for-each (lambda (r)
+  (define r (term-rect state rect))
+  (when (equal? (TermView-layout state) 'pane)
+    (let ([p (pane-rect rect)]
+          [title-style (theme-scope-ref "ui.statusline")])
+      (buffer/clear buf p)
+      (frame-set-string! buf
+                         (area-x p)
+                         (area-y p)
+                         (let ([title (string-append " ◆ dev container shell   C-"
+                                                     (string *host-key*)
+                                                     " hides it, `exit` closes it ")])
+                           (string-append title
+                                          (make-string (max 0 (- (area-width p) (string-length title)))
+                                                       #\space)))
+                         title-style)))
+  (term-resize! t (area-height r) (area-width r))
+  (buffer/clear buf r)
+  (define x0 (area-x r))
+  (define y0 (area-y r))
+  (for-each (lambda (run)
               (frame-set-string! buf
-                                 (+ x0 (nth r 1))
-                                 (+ y0 (nth r 0))
-                                 (nth r 2)
-                                 (run-style (nth r 3) (nth r 4) (nth r 5))))
+                                 (+ x0 (nth run 1))
+                                 (+ y0 (nth run 0))
+                                 (nth run 2)
+                                 (run-style (nth run 3) (nth run 4) (nth run 5))))
             (as-list (term-runs t))))
 
 (define (cursor state rect)
-  (let ([c (term-cursor (TermView-term state))])
+  (let ([c (term-cursor (TermView-term state))]
+        [r (term-rect state rect)])
     (if (nth c 2)
-        (position (+ (area-y rect) (nth c 0)) (+ (area-x rect) (nth c 1)))
+        (position (+ (area-y r) (nth c 0)) (+ (area-x r) (nth c 1)))
         #f)))
 
 (define key-names
@@ -85,6 +134,19 @@
       [((car (car ks)) event) (cdr (car ks))]
       [else (loop (cdr ks))])))
 
+;; Legacy terminals send C-\ C-] C-^ C-_ as 0x1c-0x1f, which crossterm
+;; reports as C-4 .. C-7.
+(define (legacy-alias ch)
+  (cond
+    [(equal? ch #\\) #\4]
+    [(equal? ch #\]) #\5]
+    [(equal? ch #\^) #\6]
+    [(equal? ch #\_) #\7]
+    [else ch]))
+
+(define (host-key? ch mods)
+  (and ch (flag? mods 2) (or (equal? ch *host-key*) (equal? ch (legacy-alias *host-key*)))))
+
 (define (handle-event state event)
   (define t (TermView-term state))
   (cond
@@ -92,13 +154,27 @@
     [(key-event? event)
      (let ([ch (key-event-char event)]
            [mods (or (key-event-modifier event) 0)])
-       (if ch
-           (term-key! t "char" (string ch) mods)
-           (let ([name (key-name event)])
-             (when name
-               (term-key! t name "" mods)))))])
+       (cond
+         [(host-key? ch mods) (*host-key-handler*)]
+         [ch (term-key! t "char" (string ch) mods)]
+         [else
+          (let ([name (key-name event)])
+            (when name
+              (term-key! t name "" mods)))]))])
   (set-TermView-idle! state 0)
   event-result/consume)
+
+(define (show! state)
+  (set-TermView-shown?! state #t)
+  (push-component! (new-component! (TermView-name state)
+                                    state
+                                    render
+                                    (hash "handle_event" handle-event "cursor" cursor))))
+
+(define (hide! state)
+  (when (TermView-shown? state)
+    (set-TermView-shown?! state #f)
+    (pop-last-component-by-name! (TermView-name state))))
 
 ;; Poll the PTY: fast while output flows, slower when idle. Every callback
 ;; makes Helix redraw, so idle polling stays at 10/s.
@@ -107,8 +183,7 @@
   (define code (term-exit-code t))
   (cond
     [code
-     (set-TermView-open?! state #f)
-     (pop-last-component-by-name! "devcontainer-term")
+     (hide! state)
      ((TermView-on-exit state) code)]
     [else
      (if (term-take-dirty! t)
@@ -120,10 +195,35 @@
 ;;@doc
 ;; Run argv in a full-screen embedded terminal. on-exit gets the exit code.
 (define (term-open! argv on-exit)
-  (define t (term-spawn argv 24 80))
-  (define state (TermView t on-exit #t 0))
-  (push-component! (new-component! "devcontainer-term"
-                                    state
-                                    render
-                                    (hash "handle_event" handle-event "cursor" cursor)))
+  (define state (TermView (term-spawn argv 24 80) on-exit #f 0 'full "devcontainer-term"))
+  (show! state)
   (poll! state))
+
+;; The shell pane: one terminal, kept alive while hidden.
+(define *pane* #f)
+
+;;@doc
+;; Show or hide the shell pane. make-argv is called to start a new shell
+;; when there is none (or the last one exited).
+(define (term-pane-toggle! make-argv)
+  (cond
+    [(and *pane* (TermView-shown? *pane*)) (hide! *pane*)]
+    [*pane* (show! *pane*)]
+    [else
+     (let ([argv (make-argv)])
+       (when (and argv (not (null? argv)))
+         (set! *pane*
+               (TermView (term-spawn argv 10 80)
+                         (lambda (_code) (set! *pane* #f))
+                         #f
+                         0
+                         'pane
+                         "devcontainer-shell"))
+         (show! *pane*)
+         (poll! *pane*)))]))
+
+;;@doc
+;; Close the shell pane and end its shell.
+(define (term-pane-close!)
+  (when *pane*
+    (term-kill! (TermView-term *pane*))))
