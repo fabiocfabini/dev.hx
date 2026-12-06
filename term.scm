@@ -189,6 +189,10 @@
      (if (term-take-dirty! t)
          (set-TermView-idle! state 0)
          (set-TermView-idle! state (+ 1 (TermView-idle state))))
+     ;; The editor inside asked for the shell pane (:devcontainer-shell there).
+     (let ([req (term-take-request! t)])
+       (when (equal? req "shell")
+         (*host-key-handler*)))
      (enqueue-thread-local-callback-with-delay (if (< (TermView-idle state) 30) 16 100)
                                                (lambda () (poll! state)))]))
 

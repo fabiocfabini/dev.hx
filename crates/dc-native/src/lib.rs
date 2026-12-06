@@ -21,6 +21,8 @@ fn create_module() -> FFIModule {
     module
         .register_fn("term-spawn", Term::spawn)
         .register_fn("term-key!", Term::key)
+        .register_fn("term-take-request!", Term::take_request)
+        .register_fn("dc-request-host!", host_request)
         .register_fn("term-paste!", Term::paste)
         .register_fn("term-resize!", Term::resize)
         .register_fn("term-take-dirty!", Term::take_dirty)
@@ -44,6 +46,23 @@ fn create_module() -> FFIModule {
     module
 }
 
+/// `(dc-request-host! name)`, used by the editor inside the container: ask
+/// the host editor drawing this terminal for `name` (e.g. "shell"). Writes a
+/// private OSC to the controlling terminal; other terminals ignore it.
+fn host_request(name: String) -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/tty")
+        .and_then(|mut tty| {
+            let mut msg = queries::PREFIX.to_vec();
+            msg.extend_from_slice(name.as_bytes());
+            msg.push(0x07);
+            tty.write_all(&msg)?;
+            tty.flush()
+        })
+        .is_ok()
+}
+
 struct State {
     parser: vt100::Parser,
     writer: Box<dyn Write + Send>,
@@ -53,6 +72,10 @@ struct State {
     exit: Option<i32>,
     /// Set by the waiter; the reader keeps draining until EOF.
     eof: bool,
+    /// Requests the inner program sent to the host (see `host_request`).
+    requests: Vec<String>,
+    /// Partial host request left at the end of the last read.
+    osc_carry: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -102,6 +125,8 @@ impl Term {
             dirty: true,
             exit: None,
             eof: false,
+            requests: Vec::new(),
+            osc_carry: Vec::new(),
         }));
 
         let st = state.clone();
@@ -113,6 +138,10 @@ impl Term {
                     Ok(n) => {
                         let mut s = st.lock().unwrap();
                         let replies = queries::replies(&buf[..n], &s.parser);
+                        let mut carry = std::mem::take(&mut s.osc_carry);
+                        let reqs = queries::host_requests(&mut carry, &buf[..n]);
+                        s.osc_carry = carry;
+                        s.requests.extend(reqs);
                         s.parser.process(&buf[..n]);
                         if !replies.is_empty() {
                             let _ = s.writer.write_all(&replies);
@@ -148,6 +177,16 @@ impl Term {
             return false;
         }
         s.writer.write_all(&bytes).is_ok() && s.writer.flush().is_ok()
+    }
+
+    /// `(term-take-request! t)`: the oldest pending host request, or #f.
+    fn take_request(&self) -> Option<String> {
+        let mut s = self.0.lock().unwrap();
+        if s.requests.is_empty() {
+            None
+        } else {
+            Some(s.requests.remove(0))
+        }
     }
 
     fn paste(&self, text: String) -> bool {
@@ -309,6 +348,65 @@ pub mod render {
 /// Answers to terminal queries a TUI sends at start-up (crossterm waits
 /// for them): primary device attributes and cursor position.
 mod queries {
+    /// Private OSC an editor inside the container writes to its terminal to
+    /// ask the host editor for something: `ESC ] 5379 ; devcontainer-hx ; NAME BEL`.
+    pub const PREFIX: &[u8] = b"\x1b]5379;devcontainer-hx;";
+
+    /// Requests in `carry` + `chunk`. A request split across reads is kept
+    /// in `carry` (bounded) and completed by the next chunk.
+    pub fn host_requests(carry: &mut Vec<u8>, chunk: &[u8]) -> Vec<String> {
+        let mut data = std::mem::take(carry);
+        data.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while let Some(i) = data[pos..].windows(PREFIX.len()).position(|w| w == PREFIX) {
+            let start = pos + i;
+            let body = start + PREFIX.len();
+            match data[body..].iter().position(|&b| b == 0x07) {
+                Some(end) => {
+                    out.push(String::from_utf8_lossy(&data[body..body + end]).into_owned());
+                    pos = body + end + 1;
+                }
+                None => {
+                    if data.len() - start <= 256 {
+                        *carry = data[start..].to_vec();
+                    }
+                    return out;
+                }
+            }
+        }
+        // A tail that may be the start of the prefix.
+        let tail = &data[pos..];
+        for n in (1..PREFIX.len().min(tail.len() + 1)).rev() {
+            if tail.ends_with(&PREFIX[..n]) {
+                *carry = PREFIX[..n].to_vec();
+                break;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn finds_host_requests() {
+        let mut carry = Vec::new();
+        let chunk =
+            b"abc\x1b]5379;devcontainer-hx;shell\x07\x1b[2Jx\x1b]5379;devcontainer-hx;other\x07";
+        assert_eq!(host_requests(&mut carry, chunk), vec!["shell", "other"]);
+        assert!(host_requests(&mut carry, b"\x1b]0;title\x07").is_empty());
+        assert!(carry.is_empty());
+    }
+
+    #[test]
+    fn host_request_split_across_reads() {
+        let msg = b"xx\x1b]5379;devcontainer-hx;shell\x07yy";
+        for cut in 1..msg.len() {
+            let mut carry = Vec::new();
+            let mut got = host_requests(&mut carry, &msg[..cut]);
+            got.extend(host_requests(&mut carry, &msg[cut..]));
+            assert_eq!(got, vec!["shell"], "cut at {cut}");
+        }
+    }
+
     pub fn replies(chunk: &[u8], parser: &vt100::Parser) -> Vec<u8> {
         let mut out = Vec::new();
         let find = |pat: &[u8]| chunk.windows(pat.len()).any(|w| w == pat);

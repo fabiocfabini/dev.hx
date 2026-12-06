@@ -281,7 +281,10 @@
 ;; container must have been opened with :devcontainer-reopen.
 (define (devcontainer-shell)
   (cond
-    [(inside-devcontainer?) (dc-notify "Already inside the dev container." #:severity 'warning)]
+    [(inside-devcontainer?)
+     ;; The host editor draws this editor and owns the shell pane: ask it.
+     (unless (dc-request-host! "shell")
+       (dc-notify "Can't reach the host editor; use C-\\ there." #:severity 'warning))]
     [(not (and *job* (dc-job-done? *job*) (not (dc-job-error *job*))))
      (dc-notify "Open the dev container first (:devcontainer-reopen)." #:severity 'warning)]
     [else (term-pane-toggle! (lambda () (as-list (dc-job-shell-argv *job*))))]))
