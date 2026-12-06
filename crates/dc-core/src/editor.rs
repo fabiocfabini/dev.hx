@@ -34,6 +34,7 @@ const DOCKERFILE: &str = include_str!("../assets/editor.Dockerfile");
 /// (under `plugin/`): the Steel sources and the crates forge builds.
 const PLUGIN_FILES: &[(&str, &[u8])] = &[
     repo_file!("cog.scm"),
+    repo_file!("devcontainer.scm"),
     repo_file!("ui.scm"),
     repo_file!("term.scm"),
     repo_file!("native.scm"),
@@ -189,7 +190,7 @@ pub fn ensure(ctx: &Ctx) -> Result<String, String> {
 
 
 /// The managed init.scm/helix.scm for container users.
-const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n";
+const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n(require \"devcontainer-hx/devcontainer.scm\")\n";
 const HELIX_SCM: &str = ";; managed-by: devcontainer.hx\n";
 
 /// Per-entry setup as the remote user: a writable Steel home linking the
