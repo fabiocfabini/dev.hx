@@ -227,13 +227,38 @@ fn editor_image_volume_and_user_setup() {
         ..Default::default()
     };
     let c = engine::up(&rctx, &spec, &opts).expect("up");
-    let helix = PathBuf::from(std::env::var("HOME").unwrap()).join(".config/helix");
-    dc_core::editor::setup_user(&rctx, &c, Some(&helix), dc_core::util::SyncThemes::Current)
-        .expect("setup");
+    // A host config with one pure-Scheme plugin, one excluded and one native.
+    let host = root.join("host");
+    for (f, body) in [
+        (
+            "helix/init.scm",
+            "(require \"demo-cog/demo.scm\")\n(require \"skipped/s.scm\")\n(demo-hello)\n",
+        ),
+        ("helix/config.toml", "theme = \"dark_plus\"\n"),
+        ("cogs/demo-cog/cog.scm", "(define package-name 'demo-cog)\n"),
+        (
+            "cogs/demo-cog/demo.scm",
+            "(provide demo-hello)\n(define (demo-hello) (void))\n",
+        ),
+        ("cogs/skipped/s.scm", "(provide nothing)\n"),
+        ("cogs/native/cog.scm", "(define dylibs '((#:name \"x\")))\n"),
+    ] {
+        std::fs::create_dir_all(host.join(f).parent().unwrap()).unwrap();
+        std::fs::write(host.join(f), body).unwrap();
+    }
+    let (helix, cogs) = (host.join("helix"), host.join("cogs"));
+    let exclude = vec!["skipped".to_string()];
+    let mirror = dc_core::editor::HostMirror {
+        helix_dir: &helix,
+        cogs_dir: Some(&cogs),
+        exclude: &exclude,
+        themes: dc_core::util::SyncThemes::Current,
+    };
+    dc_core::editor::setup_user(&rctx, &c, Some(&mirror)).expect("setup");
     let check = engine::exec_capture(
         &rctx,
         &c,
-        &["/bin/sh".into(), "-c".into(), "ls ~/.local/share/steel/cogs; readlink ~/.local/share/steel/native; ls ~/.local/share/steel/native/; head -1 ~/.config/helix/init.scm; test -f ~/.config/helix/config.toml && echo has-config; /opt/hx-steel/bin/hx --version; touch /opt/hx-steel/x 2>/dev/null || echo read-only".into()],
+        &["/bin/sh".into(), "-c".into(), "ls ~/.local/share/steel/cogs; readlink ~/.local/share/steel/native; ls ~/.local/share/steel/native/; cat ~/.config/helix/init.scm; test -f ~/.local/share/steel/cogs/demo-cog/demo.scm && echo has-demo-cog; test -e ~/.local/share/steel/cogs/skipped -o -e ~/.local/share/steel/cogs/native || echo no-skipped; test -f ~/.config/helix/config.toml && echo has-config; /opt/hx-steel/bin/hx --version; touch /opt/hx-steel/x 2>/dev/null || echo read-only".into()],
     )
     .unwrap();
     for want in [
@@ -242,6 +267,10 @@ fn editor_image_volume_and_user_setup() {
         "/opt/hx-steel/steel/native",
         "libdc_native.so",
         "managed-by",
+        "mirrored from the host",
+        ";; not available in the container: (require \"skipped/s.scm\")",
+        "has-demo-cog",
+        "no-skipped",
         "has-config",
         "helix",
         "read-only",

@@ -12,6 +12,18 @@ use steel::rvals::Custom;
 /// container editor so it binds the same keys.
 static KEYMAP: Mutex<Option<String>> = Mutex::new(None);
 
+static MIRROR_EXCLUDE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// `(dc-set-container-exclude! "a,b")`: host plugins not to mirror.
+pub fn set_container_exclude(names: String) {
+    *MIRROR_EXCLUDE.lock().unwrap() = names
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect();
+}
+
 /// `(dc-set-keymap-prefix! "x")`
 pub fn set_keymap_prefix(prefix: String) {
     *KEYMAP.lock().unwrap() = Some(prefix);
@@ -172,7 +184,15 @@ fn run_start(root: &str, mode: &str, step: &(dyn Fn(&str) + Sync)) -> Result<Con
     };
     let c = engine::up(&ctx, &spec, &opts)?;
     let helix = dc_core::sync::host_helix_dir();
-    dc_core::editor::setup_user(&ctx, &c, Some(&helix), SyncThemes::Current)?;
+    let cogs = dc_core::sync::host_cogs_dir();
+    let exclude = MIRROR_EXCLUDE.lock().unwrap().clone();
+    let mirror = dc_core::editor::HostMirror {
+        helix_dir: &helix,
+        cogs_dir: Some(&cogs),
+        exclude: &exclude,
+        themes: SyncThemes::Current,
+    };
+    dc_core::editor::setup_user(&ctx, &c, Some(&mirror))?;
     engine::attach(&ctx, &spec, &c)?;
     step("ready");
     Ok(c)

@@ -15,7 +15,8 @@
 ;;   (devcontainer-configure! #:on-open 'toast        ; 'toast | 'ask | 'nothing
 ;;                            #:default-action 'ask   ; 'ask | 'attach
 ;;                            #:notifications #t
-;;                            #:shell-key #\\)      ; C-<key> toggles the shell pane
+;;                            #:shell-key #\\       ; C-<key> toggles the shell pane
+;;                            #:container-exclude '())  ; host plugins not to copy in
 ;; Optional keymap, Space x <key> (or another prefix under Space):
 ;;   (devcontainer-keymap!)                 ; or (devcontainer-keymap! #:prefix "d")
 ;; With the default key the plugin also binds C-\ in the host editor's
@@ -56,12 +57,14 @@
 (define (devcontainer-configure! #:on-open [on-open *on-open*]
                                  #:default-action [default-action *default-action*]
                                  #:notifications [notifications #t]
-                                 #:shell-key [shell-key #\\])
+                                 #:shell-key [shell-key #\\]
+                                 #:container-exclude [container-exclude '()])
   (set! *shell-key* shell-key)
   (term-set-host-key! shell-key)
   (set! *on-open* on-open)
   (set! *default-action* default-action)
-  (dc-notifications-enabled! notifications))
+  (dc-notifications-enabled! notifications)
+  (dc-set-container-exclude! (string-join container-exclude ",")))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers

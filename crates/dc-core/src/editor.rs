@@ -253,18 +253,38 @@ fn outdated(names: &[String], prefix: &str, current: &str) -> Vec<String> {
 const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n(require \"devcontainer-hx/devcontainer.scm\")\n(devcontainer-keymap-from-env!)\n";
 const HELIX_SCM: &str = ";; managed-by: devcontainer.hx\n";
 
+/// What to mirror from the host on entry.
+pub struct HostMirror<'a> {
+    /// Host Helix config dir (`config.toml`, `languages.toml`, themes, `init.scm`).
+    pub helix_dir: &'a Path,
+    /// Host Steel cogs dir; `None` mirrors no plugins.
+    pub cogs_dir: Option<&'a Path>,
+    /// Cog names never to mirror.
+    pub exclude: &'a [String],
+    pub themes: SyncThemes,
+}
+
+/// The container's init.scm: the plugin first (so it loads even if the host
+/// part fails), then the host's init.scm with unavailable requires disabled.
+pub fn container_init_scm(host_init: Option<&str>, unavailable: &[String]) -> String {
+    let mut s = INIT_SCM.to_string();
+    if let Some(h) = host_init {
+        s.push_str("\n;; ---- mirrored from the host's init.scm ----\n");
+        s.push_str(&crate::sync::container_init(h, unavailable));
+        s.push('\n');
+    }
+    s
+}
+
 /// Per-entry setup as the remote user: a writable Steel home linking the
-/// volume's plugins, the managed Steel config, and the mirrored host config.
-pub fn setup_user(
-    ctx: &Ctx,
-    c: &Container,
-    host_helix_dir: Option<&Path>,
-    themes: SyncThemes,
-) -> Result<(), String> {
+/// volume's plugins, the host's pure-Scheme plugins and Steel config, and the
+/// mirrored host Helix config.
+pub fn setup_user(ctx: &Ctx, c: &Container, host: Option<&HostMirror>) -> Result<(), String> {
     (ctx.step)("syncing-config");
     let script = format!(
         r#"s="${{XDG_DATA_HOME:-$HOME/.local/share}}/steel"
 mkdir -p "$s/cogs" || exit 1
+for d in "$s/cogs"/*; do [ -L "$d" ] || rm -rf "$d"; done
 for c in {PREFIX}/steel/cogs/*; do
   n=${{c##*/}}; [ "$n" = helix ] && continue
   [ -L "$s/cogs/$n" ] || rm -rf "$s/cogs/$n"; ln -sfn "$c" "$s/cogs/$n"
@@ -274,14 +294,45 @@ rm -rf "$s/cached-modules"
 mkdir -p "$HOME/.config/helix""#
     );
     crate::engine::exec_capture(ctx, c, &["/bin/sh".into(), "-c".into(), script])?;
+    let Some(host) = host else {
+        return put_files(
+            ctx,
+            c,
+            "$HOME/.config",
+            &[
+                Entry::text("helix/init.scm", INIT_SCM, 0o644),
+                Entry::text("helix/helix.scm", HELIX_SCM, 0o644),
+            ],
+        );
+    };
+    let read = |f: &str| std::fs::read_to_string(host.helix_dir.join(f)).ok();
+    let unavailable = host
+        .cogs_dir
+        .map(|d| crate::sync::unavailable_cogs(d, host.exclude))
+        .unwrap_or_default();
+    let init = container_init_scm(read("init.scm").as_deref(), &unavailable);
+    let helix_scm = match read("helix.scm") {
+        Some(h) => format!("{HELIX_SCM}{h}"),
+        None => HELIX_SCM.to_string(),
+    };
     let mut entries = vec![
-        Entry::text("helix/init.scm", INIT_SCM, 0o644),
-        Entry::text("helix/helix.scm", HELIX_SCM, 0o644),
+        Entry::text("helix/init.scm", &init, 0o644),
+        Entry::text("helix/helix.scm", &helix_scm, 0o644),
     ];
-    if let Some(dir) = host_helix_dir {
-        entries.extend(crate::sync::entries(dir, themes));
+    entries.extend(crate::sync::entries(host.helix_dir, host.themes));
+    put_files(ctx, c, "$HOME/.config", &entries)?;
+    if let Some(dir) = host.cogs_dir {
+        let cogs = crate::sync::cog_entries(dir, host.exclude);
+        if !cogs.is_empty() {
+            put_files(
+                ctx,
+                c,
+                "${XDG_DATA_HOME:-$HOME/.local/share}/steel/cogs",
+                &cogs,
+            )?;
+        }
     }
-    put_files(ctx, c, "$HOME/.config", &entries)
+    Ok(())
 }
 
 /// Environment for the container editor and shells.
@@ -386,6 +437,15 @@ mod tests {
             outdated(&names, "devcontainer-hx-editor-", "7f482fad10d4"),
             vec!["devcontainer-hx-editor-37a8a6a1e9e1".to_string()]
         );
+    }
+
+    #[test]
+    fn container_init_loads_the_plugin_before_the_host_config() {
+        assert_eq!(container_init_scm(None, &[]), INIT_SCM);
+        let s = container_init_scm(Some("(require \"x/x.scm\")\n(foo)"), &["x".into()]);
+        assert!(s.starts_with(INIT_SCM));
+        assert!(s.contains(";; not available in the container: (require \"x/x.scm\")"));
+        assert!(s.ends_with("(foo)\n"));
     }
 
     #[test]

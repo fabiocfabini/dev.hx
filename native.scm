@@ -25,7 +25,8 @@
                           dc-job-config-changed?
                           dc-job-editor-argv
                           dc-job-shell-argv
-                          dc-set-keymap-prefix!))
+                          dc-set-keymap-prefix!
+                          dc-set-container-exclude!))
 
 (provide term-spawn
          term-key!
@@ -52,4 +53,5 @@
          dc-job-config-changed?
          dc-job-editor-argv
          dc-job-shell-argv
-         dc-set-keymap-prefix!)
+         dc-set-keymap-prefix!
+         dc-set-container-exclude!)

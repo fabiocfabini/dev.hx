@@ -1,8 +1,12 @@
-//! Which host Helix config files to mirror into the container.
+//! Which host Helix config files and Steel plugins to mirror into the container.
 //!
 //! Always `config.toml` and `languages.toml` (when present). Themes: by default
 //! only the theme(s) `config.toml` selects, plus their `inherits` chain, and
 //! only when they are user themes in `themes/`; built-in themes need nothing.
+//!
+//! Plugins: every pure-Scheme cog in the host Steel home, except the ones the
+//! container editor already has from its volume and the ones the user excludes.
+//! Cogs with native libraries are skipped: they were built for the host.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,6 +23,137 @@ pub fn host_helix_dir() -> PathBuf {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into())).join(".config")
         })
         .join("helix")
+}
+
+/// Cogs the container editor gets from its own volume (or that the fork
+/// writes itself at start); the host copies of these are never mirrored.
+pub const VOLUME_COGS: &[&str] = &["helix", "devcontainer-hx", "notify"];
+
+/// Largest single file copied from a host cog.
+const MAX_COG_FILE: u64 = 4 << 20;
+
+/// Host Steel cogs dir: `$STEEL_HOME/cogs`, else `$XDG_DATA_HOME/steel/cogs`,
+/// else `~/.local/share/steel/cogs`.
+pub fn host_cogs_dir() -> PathBuf {
+    let env = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    env("STEEL_HOME")
+        .or_else(|| env("XDG_DATA_HOME").map(|d| d.join("steel")))
+        .unwrap_or_else(|| {
+            env("HOME")
+                .unwrap_or_else(|| "/".into())
+                .join(".local/share/steel")
+        })
+        .join("cogs")
+}
+
+/// Whether a cog declares native libraries in its `cog.scm`.
+fn has_native_code(cog: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(cog.join("cog.scm")) else {
+        return false;
+    };
+    text.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("(define dylibs") && !l.contains("'()")
+    })
+}
+
+/// Host cogs that the container editor can load and the user wants.
+pub fn mirrored_cogs(cogs_dir: &Path, exclude: &[String]) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(cogs_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter(|n| !n.starts_with('.'))
+        .filter(|n| !VOLUME_COGS.contains(&n.as_str()) && !exclude.iter().any(|x| x == n))
+        .filter(|n| !has_native_code(&cogs_dir.join(n)))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Host cogs the container editor will not have: excluded, or native code.
+pub fn unavailable_cogs(cogs_dir: &Path, exclude: &[String]) -> Vec<String> {
+    let mirrored = mirrored_cogs(cogs_dir, exclude);
+    let Ok(rd) = std::fs::read_dir(cogs_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter(|n| !n.starts_with('.'))
+        .filter(|n| !VOLUME_COGS.contains(&n.as_str()) && !mirrored.contains(n))
+        .collect();
+    names.sort();
+    names
+}
+
+fn collect_files(dir: &Path, rel: &str, out: &mut Vec<Entry>) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.filter_map(|e| e.ok()) {
+        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue; // .git, .github, .assets: not needed to run
+        }
+        let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
+            continue;
+        };
+        let path = format!("{rel}/{name}");
+        if meta.is_dir() {
+            collect_files(&e.path(), &path, out);
+        } else if meta.is_file() && meta.len() <= MAX_COG_FILE {
+            if let Ok(data) = std::fs::read(e.path()) {
+                out.push(Entry {
+                    path,
+                    data,
+                    mode: meta.permissions().mode() & 0o755,
+                });
+            }
+        }
+    }
+}
+
+/// Files of the mirrored cogs, as payload entries relative to the cogs dir.
+pub fn cog_entries(cogs_dir: &Path, exclude: &[String]) -> Vec<Entry> {
+    let mut out = Vec::new();
+    for name in mirrored_cogs(cogs_dir, exclude) {
+        collect_files(&cogs_dir.join(&name), &name, &mut out);
+    }
+    out
+}
+
+/// The host's init.scm for the container: requires of cogs the container
+/// editor will not have are commented out, so the rest still loads.
+pub fn container_init(host_init: &str, unavailable: &[String]) -> String {
+    host_init
+        .lines()
+        .map(|l| {
+            let t = l.trim_start();
+            let skip = t.starts_with("(require") && {
+                let target = t.split('"').nth(1).unwrap_or("");
+                let first = target.split('/').next().unwrap_or("");
+                unavailable.iter().any(|u| u == first)
+            };
+            if skip {
+                format!(";; not available in the container: {l}")
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Theme names selected by `config.toml`: `theme = "x"` or
@@ -118,6 +253,62 @@ mod tests {
         std::fs::write(d.join("themes/loop_b.toml"), "inherits = \"loop_a\"\n").unwrap();
         std::fs::write(d.join("themes/unused.toml"), "").unwrap();
         t
+    }
+
+    fn cogs_dir() -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        for (f, body) in [
+            ("forest/cog.scm", "(define package-name 'forest)\n"),
+            ("forest/forest.scm", "(provide x)\n"),
+            ("forest/.git/HEAD", "ref\n"),
+            ("forest/.github/assets/big.gif", "gif"),
+            ("forest/ui/tree.scm", ";; tree\n"),
+            ("xit/cog.scm", "(define dylibs '())\n"),
+            ("xit/xit.scm", ""),
+            ("native-one/cog.scm", "(define dylibs '((#:name \"n\")))\n"),
+            ("notify/notify.scm", ""),
+            ("helix/keymaps.scm", ""),
+            ("devcontainer-hx/cog.scm", ""),
+        ] {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        t
+    }
+
+    #[test]
+    fn mirrors_pure_scheme_cogs_only() {
+        let t = cogs_dir();
+        assert_eq!(mirrored_cogs(t.path(), &[]), vec!["forest", "xit"]);
+        assert_eq!(mirrored_cogs(t.path(), &["xit".into()]), vec!["forest"]);
+        assert_eq!(
+            unavailable_cogs(t.path(), &["xit".into()]),
+            vec!["native-one", "xit"]
+        );
+        let mut p = paths(&cog_entries(t.path(), &[]));
+        p.sort();
+        assert_eq!(
+            p,
+            vec![
+                "forest/cog.scm",
+                "forest/forest.scm",
+                "forest/ui/tree.scm",
+                "xit/cog.scm",
+                "xit/xit.scm"
+            ]
+        );
+    }
+
+    #[test]
+    fn init_comments_out_unavailable_requires() {
+        let host = "(require \"helix/keymaps.scm\")\n  (require \"xit/xit.scm\")\n(require \"forest/forest.scm\")";
+        let out = container_init(host, &["xit".into()]);
+        assert_eq!(
+            out,
+            "(require \"helix/keymaps.scm\")\n;; not available in the container:   (require \"xit/xit.scm\")\n(require \"forest/forest.scm\")"
+        );
     }
 
     fn paths(e: &[Entry]) -> Vec<String> {

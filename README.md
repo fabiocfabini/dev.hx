@@ -31,7 +31,8 @@ Add the following to your `init.scm`:
 (devcontainer-configure! #:on-open 'toast
                          #:default-action 'ask
                          #:shell-key #\\
-                         #:notifications #t)
+                         #:notifications #t
+                         #:container-exclude '())
 
 ;; Optional: Space x keybindings (see Keybindings below)
 (devcontainer-keymap!)
@@ -54,8 +55,10 @@ installed into your project's image and later containers open in seconds.
 | `:devcontainer-log` | Open the log of the last container start (build output, lifecycle commands). |
 | `:devcontainer-config` | Open the project's `devcontainer.json`. |
 
-Your `config.toml`, `languages.toml` and current theme are copied into the container every
-time you enter. **Language servers come from the container image.**
+Every time you enter, the container editor gets your `config.toml`, `languages.toml`,
+current theme, `init.scm`/`helix.scm` and your Steel plugins, so it works like your
+host editor. Plugins with native libraries are skipped, because they were built for the
+host. **Language servers come from the container image.**
 
 Opening a workspace runs its Dockerfile and lifecycle commands. The first time, the reopen
 menu warns about this. **Choosing an action marks the workspace as trusted.**
@@ -94,6 +97,7 @@ command yourself:
 | `#:default-action` | `'ask` | `'ask` shows the reopen menu, `'attach` skips it for trusted workspaces. |
 | `#:shell-key` | `#\\` | The key used with Ctrl to toggle the shell pane. It also works while the container editor has focus. With the default, the plugin binds `Ctrl+\` on the host too. |
 | `#:notifications` | `#t` | Show pop-up notifications (`#f`: status-line messages only). |
+| `#:container-exclude` | `'()` | Plugins (cog names, e.g. `'("xit")`) not to copy into the container. Their `require` lines in the copied `init.scm` are commented out. |
 
 ## Supported devcontainer.json
 
