@@ -25,6 +25,10 @@
                           dc-job-config-changed?
                           dc-job-editor-argv
                           dc-job-shell-argv
+         dc-job-ssh-agent
+         dc-set-ssh-agent!
+                          dc-job-ssh-agent
+                          dc-set-ssh-agent!
                           dc-set-keymap-prefix!
                           dc-set-container-exclude!))
 
@@ -53,5 +57,7 @@
          dc-job-config-changed?
          dc-job-editor-argv
          dc-job-shell-argv
+         dc-job-ssh-agent
+         dc-set-ssh-agent!
          dc-set-keymap-prefix!
          dc-set-container-exclude!)

@@ -67,6 +67,8 @@ pub struct UpOptions {
     pub no_cache: bool,
     /// Extra `--mount` values (e.g. the editor volume).
     pub extra_mounts: Vec<String>,
+    /// Host SSH agent socket to forward into the container (see agent.rs).
+    pub ssh_agent: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +80,8 @@ pub struct Container {
     pub env: BTreeMap<String, String>,
     pub created: bool,
     pub config_changed: bool,
+    /// The host's SSH agent is forwarded (SSH_AUTH_SOCK is set).
+    pub ssh_agent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -589,6 +593,7 @@ pub fn up(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<Container, String>
         env: BTreeMap::new(),
         created,
         config_changed,
+        ssh_agent: false,
     };
     (ctx.step)("probing");
     let mut env = probe_env(ctx, &c, &spec.user_env_probe);
@@ -598,6 +603,21 @@ pub fn up(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<Container, String>
     }
     env.extend(resolve_remote_env(spec, &container_env));
     c.env = env;
+    // Before the lifecycle commands, which may clone over SSH. A remoteEnv
+    // SSH_AUTH_SOCK wins.
+    if let (Some(agent), false) = (
+        &opts.ssh_agent,
+        spec.remote_env.contains_key("SSH_AUTH_SOCK"),
+    ) {
+        match crate::agent::forward(ctx, &c, agent) {
+            Ok(()) => {
+                c.env
+                    .insert("SSH_AUTH_SOCK".into(), crate::agent::CONTAINER_SOCK.into());
+                c.ssh_agent = true;
+            }
+            Err(e) => ctx.log_line(&format!("note: SSH agent not forwarded: {e}")),
+        }
+    }
     if created {
         for (name, l) in [
             ("onCreateCommand", &spec.on_create_command),
@@ -818,6 +838,7 @@ mod tests {
             env: BTreeMap::from([("PATH".into(), "/x".into())]),
             created: false,
             config_changed: false,
+            ssh_agent: false,
         };
         let extra = BTreeMap::from([("COLORTERM".into(), "truecolor".into())]);
         assert_eq!(

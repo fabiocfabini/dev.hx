@@ -47,6 +47,11 @@ RUN mkdir -p $STEEL_HOME && cd /src/plugin && forge install --force \
  && test -f $STEEL_HOME/native/libdc_native.so \
  && ls $STEEL_HOME/native $STEEL_HOME/cogs
 
+# Container side of SSH agent forwarding.
+RUN cd /src/plugin && cargo build --release --locked -p dc-core --bin dc-agent-relay \
+ && install -m 755 target/release/dc-agent-relay /opt/hx-steel/bin/ \
+ && rm -rf target /usr/local/cargo/registry/src
+
 FROM debian:bullseye-slim
 COPY --from=build /opt/hx-steel /opt/hx-steel
 ARG STAMP

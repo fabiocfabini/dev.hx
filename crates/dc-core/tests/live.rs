@@ -287,3 +287,75 @@ fn editor_image_volume_and_user_setup() {
     assert_eq!(run.trim(), "0", "errors in the container editor log");
     cleanup(&root);
 }
+
+#[test]
+#[ignore]
+fn ssh_agent_forwarding() {
+    let root = scratch(
+        "agent",
+        r#"{ "build": { "dockerfile": "Dockerfile" }, "remoteUser": "dev",
+             "postCreateCommand": "ssh-add -l > /tmp/lifecycle-agent 2>&1" }"#,
+        Some(
+            "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends openssh-client && rm -rf /var/lib/apt/lists/*\nRUN useradd -m -s /bin/bash -u 1500 dev\nUSER dev\n",
+        ),
+    );
+    cleanup(&root);
+    let log = root.join("up.log");
+    let ctx = Ctx {
+        docker: "docker".into(),
+        log: &log,
+        step: &|s| eprintln!("step {s}"),
+        host_ids: ids(),
+    };
+    dc_core::editor::ensure(&ctx).expect("editor volume");
+    // A host agent of our own with a throwaway key.
+    let agent = root.join("agent.sock");
+    let key = root.join("key");
+    sh(&format!(
+        "ssh-agent -a {a} >/dev/null && ssh-keygen -q -t ed25519 -N '' -C dc-live -f {k} && SSH_AUTH_SOCK={a} ssh-add -q {k}",
+        a = agent.display(),
+        k = key.display()
+    ));
+    let fingerprint = sh(&format!("ssh-keygen -lf {}.pub", key.display()));
+    let fingerprint = fingerprint.split_whitespace().nth(1).unwrap().to_string();
+    let opts = UpOptions {
+        extra_mounts: vec![dc_core::editor::volume_mount()],
+        ssh_agent: Some(agent.clone()),
+        ..Default::default()
+    };
+    let spec = dc_core::spec::load(
+        &root,
+        &dc_core::discovery::config_in(&root).unwrap(),
+        &|k| std::env::var(k).ok(),
+    )
+    .unwrap();
+    let c = engine::up(&ctx, &spec, &opts).expect("up");
+    assert!(
+        c.ssh_agent,
+        "not forwarded:\n{}",
+        std::fs::read_to_string(&log).unwrap()
+    );
+    assert_eq!(c.env["SSH_AUTH_SOCK"], dc_core::agent::CONTAINER_SOCK);
+    let out = engine::exec_capture(
+        &ctx,
+        &c,
+        &[
+            "/bin/sh".into(),
+            "-c".into(),
+            "cat /tmp/lifecycle-agent; ssh-add -l; ssh-add -l; stat -c '%U %a' $SSH_AUTH_SOCK"
+                .into(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(out.matches(&fingerprint).count(), 3, "{out}");
+    assert!(out.contains("dev 600"), "{out}");
+    // Attaching again reuses the running relay.
+    let c2 = engine::up(&ctx, &spec, &opts).expect("re-up");
+    assert!(c2.ssh_agent);
+    sh(&format!(
+        "SSH_AUTH_SOCK={} ssh-agent -k >/dev/null 2>&1; pkill -f 'ssh-agent -a {}'",
+        agent.display(),
+        agent.display()
+    ));
+    cleanup(&root);
+}

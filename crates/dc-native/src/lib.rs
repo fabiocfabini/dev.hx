@@ -44,6 +44,8 @@ fn create_module() -> FFIModule {
         .register_fn("dc-job-config-changed?", engine_ffi::Job::config_changed)
         .register_fn("dc-job-editor-argv", engine_ffi::Job::editor_argv)
         .register_fn("dc-job-shell-argv", engine_ffi::Job::shell_argv)
+        .register_fn("dc-job-ssh-agent", engine_ffi::Job::ssh_agent)
+        .register_fn("dc-set-ssh-agent!", engine_ffi::set_ssh_agent)
         .register_fn("dc-set-keymap-prefix!", engine_ffi::set_keymap_prefix)
         .register_fn(
             "dc-set-container-exclude!",

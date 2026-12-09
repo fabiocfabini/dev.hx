@@ -16,7 +16,8 @@
 ;;                            #:default-action 'ask   ; 'ask | 'attach
 ;;                            #:notifications #t
 ;;                            #:shell-key #\\       ; C-<key> toggles the shell pane
-;;                            #:container-exclude '())  ; host plugins not to copy in
+;;                            #:container-exclude '()  ; host plugins not to copy in
+;;                            #:ssh-agent #t)       ; forward the host's SSH agent
 ;; Optional keymap, Space x <key> (or another prefix under Space):
 ;;   (devcontainer-keymap!)                 ; or (devcontainer-keymap! #:prefix "d")
 ;; With the default key the plugin also binds C-\ in the host editor's
@@ -58,13 +59,15 @@
                                  #:default-action [default-action *default-action*]
                                  #:notifications [notifications #t]
                                  #:shell-key [shell-key #\\]
-                                 #:container-exclude [container-exclude '()])
+                                 #:container-exclude [container-exclude '()]
+                                 #:ssh-agent [ssh-agent #t])
   (set! *shell-key* shell-key)
   (term-set-host-key! shell-key)
   (set! *on-open* on-open)
   (set! *default-action* default-action)
   (dc-notifications-enabled! notifications)
-  (dc-set-container-exclude! (string-join container-exclude ",")))
+  (dc-set-container-exclude! (string-join container-exclude ","))
+  (dc-set-ssh-agent! ssh-agent))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -278,7 +281,11 @@
                             "\nContainer: "
                             (dc-state root)
                             "\nTrusted: "
-                            (if (dc-trusted? root) "yes" "no"))
+                            (if (dc-trusted? root) "yes" "no")
+                            (let ([agent (if *job* (dc-job-ssh-agent *job*) "")])
+                              (if (equal? agent "")
+                                  ""
+                                  (string-append "\nSSH agent: " agent))))
              (string-append "On the host. No dev container config above " (get-helix-cwd)))))
    #:duration 8000))
 

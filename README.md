@@ -32,7 +32,8 @@ Add the following to your `init.scm`:
                          #:default-action 'ask
                          #:shell-key #\\
                          #:notifications #t
-                         #:container-exclude '())
+                         #:container-exclude '()
+                         #:ssh-agent #t)
 
 ;; Optional: Space x keybindings (see Keybindings below)
 (devcontainer-keymap!)
@@ -59,6 +60,15 @@ Every time you enter, the container editor gets your `config.toml`, `languages.t
 current theme, `init.scm`/`helix.scm` and your Steel plugins, so it works like your
 host editor. Plugins with native libraries are skipped, because they were built for the
 host. **Language servers come from the container image.**
+
+Your host's SSH agent is forwarded too, so `git push`, `git fetch` and `ssh` work in the container
+with your keys, which never leave the host. In the container, `SSH_AUTH_SOCK` points to a socket
+that only the container user can open. The agent is relayed through `docker exec`, so this
+also works with Docker Desktop and with containers you opened before. It's in place before
+the lifecycle commands run, so `postCreateCommand` can clone private repositories.
+`:devcontainer-status` says whether it's on. Anything running in the container can ask
+your agent to sign while the host editor runs, the same as with `ssh -A`. Turn it off with
+`#:ssh-agent #f`.
 
 Opening a workspace runs its Dockerfile and lifecycle commands. The first time, the reopen
 menu warns about this. **Choosing an action marks the workspace as trusted.**
@@ -98,6 +108,7 @@ command yourself:
 | `#:shell-key` | `#\\` | The key used with Ctrl to toggle the shell pane. It also works while the container editor has focus. With the default, the plugin binds `Ctrl+\` on the host too. |
 | `#:notifications` | `#t` | Show pop-up notifications (`#f`: status-line messages only). |
 | `#:container-exclude` | `'()` | Plugins (cog names, e.g. `'("xit")`) not to copy into the container. Their `require` lines in the copied `init.scm` are commented out. |
+| `#:ssh-agent` | `#t` | Forward the host's SSH agent (`$SSH_AUTH_SOCK`) into the container. Applies the next time you open the container. |
 
 ## Supported devcontainer.json
 

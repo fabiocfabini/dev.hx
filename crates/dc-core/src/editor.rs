@@ -42,6 +42,8 @@ const PLUGIN_FILES: &[(&str, &[u8])] = &[
     repo_file!("crates/dc-core/Cargo.toml"),
     repo_file!("crates/dc-core/assets/editor.Dockerfile"),
     repo_file!("crates/dc-core/src/lib.rs"),
+    repo_file!("crates/dc-core/src/agent.rs"),
+    repo_file!("crates/dc-core/src/bin/dc-agent-relay.rs"),
     repo_file!("crates/dc-core/src/discovery.rs"),
     repo_file!("crates/dc-core/src/editor.rs"),
     repo_file!("crates/dc-core/src/engine.rs"),
@@ -498,6 +500,7 @@ mod tests {
             env: BTreeMap::from([("PATH".into(), "/usr/bin".into())]),
             created: false,
             config_changed: false,
+            ssh_agent: false,
         };
         let a = editor_argv(
             "docker",

@@ -2,6 +2,7 @@
 //! background start job that Scheme polls (step / done / error).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dc_core::engine::{self, Container, Ctx, UpOptions};
@@ -13,6 +14,14 @@ use steel::rvals::Custom;
 static KEYMAP: Mutex<Option<String>> = Mutex::new(None);
 
 static MIRROR_EXCLUDE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Forward the host's SSH agent into containers (`#:ssh-agent`).
+static SSH_AGENT: AtomicBool = AtomicBool::new(true);
+
+/// `(dc-set-ssh-agent! #t)`
+pub fn set_ssh_agent(on: bool) {
+    SSH_AGENT.store(on, Ordering::Relaxed);
+}
 
 /// `(dc-set-container-exclude! "a,b")`: host plugins not to mirror.
 pub fn set_container_exclude(names: String) {
@@ -181,6 +190,10 @@ fn run_start(root: &str, mode: &str, step: &(dyn Fn(&str) + Sync)) -> Result<Con
         rebuild: mode == "rebuild",
         no_cache: mode == "no-cache",
         extra_mounts: vec![dc_core::editor::volume_mount()],
+        ssh_agent: SSH_AGENT
+            .load(Ordering::Relaxed)
+            .then(dc_core::agent::host_agent)
+            .flatten(),
     };
     let c = engine::up(&ctx, &spec, &opts)?;
     let helix = dc_core::sync::host_helix_dir();
@@ -218,6 +231,18 @@ impl Job {
             .container
             .as_ref()
             .is_some_and(|c| c.config_changed)
+    }
+
+    /// "forwarded" | "off" (disabled) | "unavailable" (no host agent, or the
+    /// relay failed: see the log); "" before the container is up.
+    pub fn ssh_agent(&self) -> String {
+        let s = self.state.lock().unwrap();
+        match &s.container {
+            None => String::new(),
+            Some(c) if c.ssh_agent => "forwarded".into(),
+            Some(_) if !SSH_AGENT.load(Ordering::Relaxed) => "off".into(),
+            Some(_) => "unavailable".into(),
+        }
     }
 
     /// argv for the container editor; `files` are host paths (with optional
