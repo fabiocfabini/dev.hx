@@ -46,6 +46,8 @@ fn create_module() -> FFIModule {
         .register_fn("dc-job-shell-argv", engine_ffi::Job::shell_argv)
         .register_fn("dc-job-ssh-agent", engine_ffi::Job::ssh_agent)
         .register_fn("dc-set-ssh-agent!", engine_ffi::set_ssh_agent)
+        .register_fn("dc-job-git", engine_ffi::Job::git)
+        .register_fn("dc-set-git-credentials!", engine_ffi::set_git_credentials)
         .register_fn("dc-set-keymap-prefix!", engine_ffi::set_keymap_prefix)
         .register_fn(
             "dc-set-container-exclude!",

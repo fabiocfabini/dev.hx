@@ -335,7 +335,7 @@ fn ssh_agent_forwarding() {
         "not forwarded:\n{}",
         std::fs::read_to_string(&log).unwrap()
     );
-    assert_eq!(c.env["SSH_AUTH_SOCK"], dc_core::agent::CONTAINER_SOCK);
+    assert_eq!(c.env["SSH_AUTH_SOCK"], dc_core::relay::AGENT_SOCK);
     let out = engine::exec_capture(
         &ctx,
         &c,
@@ -357,5 +357,89 @@ fn ssh_agent_forwarding() {
         agent.display(),
         agent.display()
     ));
+    cleanup(&root);
+}
+
+#[test]
+#[ignore]
+fn git_identity_and_credentials() {
+    let root = scratch(
+        "git",
+        r#"{ "build": { "dockerfile": "Dockerfile" }, "remoteUser": "dev" }"#,
+        Some(
+            "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*\nRUN useradd -m -s /bin/bash -u 1500 dev\nUSER dev\n",
+        ),
+    );
+    cleanup(&root);
+    // A host git config of our own (only git reads GIT_CONFIG_GLOBAL, so the
+    // other tests running alongside are unaffected).
+    let creds = root.join("creds");
+    std::fs::write(&creds, "https://me:tok3n@example.invalid\n").unwrap();
+    let gitconfig = root.join("gitconfig");
+    std::fs::write(
+        &gitconfig,
+        format!(
+            "[user]\n\tname = Live Test\n\temail = live@example.invalid\n[credential]\n\thelper = store --file={}\n",
+            creds.display()
+        ),
+    )
+    .unwrap();
+    std::env::set_var("GIT_CONFIG_GLOBAL", &gitconfig);
+    let log = root.join("up.log");
+    let ctx = Ctx {
+        docker: "docker".into(),
+        log: &log,
+        step: &|s| eprintln!("step {s}"),
+        host_ids: ids(),
+    };
+    dc_core::editor::ensure(&ctx).expect("editor volume");
+    let opts = UpOptions {
+        extra_mounts: vec![dc_core::editor::volume_mount()],
+        git_identity: dc_core::git::host_identity(&root),
+        git_credentials: true,
+        ..Default::default()
+    };
+    let spec = dc_core::spec::load(
+        &root,
+        &dc_core::discovery::config_in(&root).unwrap(),
+        &|k| std::env::var(k).ok(),
+    )
+    .unwrap();
+    let c = engine::up(&ctx, &spec, &opts).expect("up");
+    assert!(
+        c.git_credentials,
+        "{}",
+        std::fs::read_to_string(&log).unwrap()
+    );
+    let run = |script: &str| {
+        engine::exec_capture(&ctx, &c, &["/bin/sh".into(), "-c".into(), script.into()]).unwrap()
+    };
+    let out = run("git init -q /tmp/r && cd /tmp/r && git commit -q --allow-empty -m x && git log -1 --format='%an <%ae> / %cn <%ce>'");
+    assert_eq!(
+        out.trim(),
+        "Live Test <live@example.invalid> / Live Test <live@example.invalid>"
+    );
+    let out = run("printf 'protocol=https\\nhost=example.invalid\\n\\n' | git credential fill");
+    assert!(
+        out.contains("username=me") && out.contains("password=tok3n"),
+        "{out}"
+    );
+    // Unknown host: the host has nothing and must not prompt; the container's
+    // git then prompts itself (disabled here).
+    let out = run("printf 'protocol=https\\nhost=other.invalid\\n\\n' | GIT_TERMINAL_PROMPT=0 git credential fill 2>&1; echo rc=$?");
+    assert!(
+        out.contains("rc=128") && !out.contains("password="),
+        "{out}"
+    );
+    // What the container's git approves is stored by the host's helper.
+    run("printf 'protocol=https\\nhost=new.invalid\\nusername=u\\npassword=p\\n\\n' | git credential approve");
+    let stored = std::fs::read_to_string(&creds).unwrap();
+    assert!(stored.contains("https://u:p@new.invalid"), "{stored}");
+    // Opening again doesn't add the helper twice.
+    let c2 = engine::up(&ctx, &spec, &opts).expect("re-up");
+    assert!(c2.git_credentials);
+    let helpers = run("git config --global --get-all credential.helper");
+    assert_eq!(helpers.trim(), dc_core::git::HELPER_BIN);
+    std::env::remove_var("GIT_CONFIG_GLOBAL");
     cleanup(&root);
 }

@@ -1,10 +1,12 @@
-//! SSH agent forwarding over a `docker exec` stream.
+//! Host services in the container over a `docker exec` stream: the SSH
+//! agent, and git credentials (see git.rs).
 //!
-//! In the container, `dc-agent-relay` (in the editor volume) listens on a
-//! Unix socket as the remote user. Each connection to it is carried as frames
-//! over the exec's stdin/stdout to the host side, which connects it to the
-//! host's `$SSH_AUTH_SOCK`. Only the docker CLI's stdio crosses, so this works
-//! with any engine (Docker Desktop's VM included) and needs no mount.
+//! In the container, `dc-relay` (in the editor volume) listens on a Unix
+//! socket as the remote user. Each connection to it is carried as frames over
+//! the exec's stdin/stdout to the host side, which dials the service for it
+//! (for the agent: the host's `$SSH_AUTH_SOCK`). Only the docker CLI's stdio
+//! crosses, so this works with any engine (Docker Desktop's VM included) and
+//! needs no mount.
 //!
 //! Frame: kind (u8), connection id (u32 BE), length (u32 BE), payload.
 
@@ -22,10 +24,13 @@ use std::time::Duration;
 use crate::engine::{exec_args, Container, Ctx};
 
 /// `SSH_AUTH_SOCK` inside the container.
-pub const CONTAINER_SOCK: &str = "/tmp/dev.hx-ssh-agent/agent.sock";
+pub const AGENT_SOCK: &str = "/tmp/dev.hx-ssh-agent/agent.sock";
 
 /// The relay binary in the editor volume.
-pub const RELAY_BIN: &str = "/opt/hx-steel/bin/dc-agent-relay";
+pub const RELAY_BIN: &str = "/opt/hx-steel/bin/dc-relay";
+
+/// Opens a host-side stream for one connection made in the container.
+pub type Dial = Arc<dyn Fn() -> io::Result<UnixStream> + Send + Sync>;
 
 const READY: u8 = 0;
 const OPEN: u8 = 1;
@@ -179,12 +184,12 @@ pub fn serve<R: Read, W: Write + Send + 'static>(
     result
 }
 
-/// Host side: wait for READY on `input`, then connect each OPEN to `agent`.
+/// Host side: wait for READY on `input`, then `dial` for each OPEN.
 /// Runs in the background; Err if the relay doesn't report ready.
 fn connect<R: Read + Send + 'static, W: Write + Send + 'static>(
     mut input: R,
     output: W,
-    agent: PathBuf,
+    dial: Dial,
 ) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -195,20 +200,18 @@ fn connect<R: Read + Send + 'static, W: Write + Send + 'static>(
         }
         let out = Arc::new(Mutex::new(output));
         let conns: Conns = Arc::default();
-        let _ = dispatch(&mut input, &conns.clone(), |id| {
-            match UnixStream::connect(&agent) {
-                Ok(s) => match s.try_clone() {
-                    Ok(reader) => {
-                        conns.lock().unwrap().insert(id, s);
-                        pump_out(reader, id, out.clone(), conns.clone());
-                    }
-                    Err(_) => {
-                        let _ = write_frame(&out, CLOSE, id, &[]);
-                    }
-                },
+        let _ = dispatch(&mut input, &conns.clone(), |id| match dial() {
+            Ok(s) => match s.try_clone() {
+                Ok(reader) => {
+                    conns.lock().unwrap().insert(id, s);
+                    pump_out(reader, id, out.clone(), conns.clone());
+                }
                 Err(_) => {
                     let _ = write_frame(&out, CLOSE, id, &[]);
                 }
+            },
+            Err(_) => {
+                let _ = write_frame(&out, CLOSE, id, &[]);
             }
         });
     });
@@ -219,15 +222,15 @@ fn connect<R: Read + Send + 'static, W: Write + Send + 'static>(
     }
 }
 
-/// Relays started by this process, by container id.
-static RELAYS: Mutex<Vec<(String, Child)>> = Mutex::new(Vec::new());
+/// Relays started by this process, by container id and socket.
+static RELAYS: Mutex<Vec<(String, String, Child)>> = Mutex::new(Vec::new());
 
-/// Forward the host agent at `agent` into container `c` (at CONTAINER_SOCK).
-/// Reuses this process's relay for `c` while it runs.
-pub fn forward(ctx: &Ctx, c: &Container, agent: &Path) -> Result<(), String> {
+/// Serve `sock` in container `c`, each connection to it going to `dial`.
+/// Reuses this process's relay for `c` and `sock` while it runs.
+pub fn forward(ctx: &Ctx, c: &Container, sock: &str, dial: Dial) -> Result<(), String> {
     let mut relays = RELAYS.lock().unwrap();
-    relays.retain_mut(|(_, child)| matches!(child.try_wait(), Ok(None)));
-    if relays.iter().any(|(id, _)| *id == c.id) {
+    relays.retain_mut(|(_, _, child)| matches!(child.try_wait(), Ok(None)));
+    if relays.iter().any(|(id, s, _)| *id == c.id && s == sock) {
         return Ok(());
     }
     let log = std::fs::File::options()
@@ -235,7 +238,7 @@ pub fn forward(ctx: &Ctx, c: &Container, agent: &Path) -> Result<(), String> {
         .append(true)
         .open(ctx.log)
         .map_err(|e| e.to_string())?;
-    let argv = [RELAY_BIN.to_string(), CONTAINER_SOCK.to_string()];
+    let argv = [RELAY_BIN.to_string(), sock.to_string()];
     let mut cmd = Command::new(&ctx.docker);
     cmd.arg("exec")
         .args(exec_args(c, false, &Default::default(), &argv))
@@ -247,13 +250,35 @@ pub fn forward(ctx: &Ctx, c: &Container, agent: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot run docker exec: {e}"))?;
     let (stdin, stdout): (ChildStdin, _) =
         (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-    if let Err(e) = connect(stdout, stdin, agent.to_path_buf()) {
+    if let Err(e) = connect(stdout, stdin, dial) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(e);
     }
-    relays.push((c.id.clone(), child));
+    relays.push((c.id.clone(), sock.to_string(), child));
     Ok(())
+}
+
+/// Forward the host's SSH agent at `agent` into `c`, at AGENT_SOCK.
+pub fn forward_agent(ctx: &Ctx, c: &Container, agent: &Path) -> Result<(), String> {
+    let agent = agent.to_path_buf();
+    forward(
+        ctx,
+        c,
+        AGENT_SOCK,
+        Arc::new(move || UnixStream::connect(&agent)),
+    )
+}
+
+/// Dial that serves each connection in-process: `handle` gets the host end.
+pub fn dial_handler(handle: impl Fn(UnixStream) + Send + Sync + 'static) -> Dial {
+    let handle = Arc::new(handle);
+    Arc::new(move || {
+        let (ours, theirs) = UnixStream::pair()?;
+        let handle = handle.clone();
+        std::thread::spawn(move || handle(theirs));
+        Ok(ours)
+    })
 }
 
 /// The host's agent socket, if it has a usable one.
@@ -317,7 +342,7 @@ mod tests {
             let sock = sock.clone();
             std::thread::spawn(move || serve(&sock, down_r, up_w).unwrap());
         }
-        connect(up_r, down_w, agent).unwrap();
+        connect(up_r, down_w, Arc::new(move || UnixStream::connect(&agent))).unwrap();
         let mode = std::fs::metadata(&sock).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         // Two clients at once, each gets its own answers.
@@ -347,7 +372,8 @@ mod tests {
             let sock = sock.clone();
             std::thread::spawn(move || serve(&sock, down_r, up_w).unwrap());
         }
-        connect(up_r, down_w, dir.path().join("nope")).unwrap();
+        let nope = dir.path().join("nope");
+        connect(up_r, down_w, Arc::new(move || UnixStream::connect(&nope))).unwrap();
         let mut c = UnixStream::connect(&sock).unwrap();
         let mut buf = Vec::new();
         assert_eq!(c.read_to_end(&mut buf).unwrap(), 0);

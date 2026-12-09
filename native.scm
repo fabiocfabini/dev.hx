@@ -27,8 +27,14 @@
                           dc-job-shell-argv
          dc-job-ssh-agent
          dc-set-ssh-agent!
+         dc-job-git
+         dc-set-git-credentials!
                           dc-job-ssh-agent
                           dc-set-ssh-agent!
+         dc-job-git
+         dc-set-git-credentials!
+                          dc-job-git
+                          dc-set-git-credentials!
                           dc-set-keymap-prefix!
                           dc-set-container-exclude!))
 
@@ -59,5 +65,7 @@
          dc-job-shell-argv
          dc-job-ssh-agent
          dc-set-ssh-agent!
+         dc-job-git
+         dc-set-git-credentials!
          dc-set-keymap-prefix!
          dc-set-container-exclude!)

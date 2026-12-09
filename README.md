@@ -33,7 +33,8 @@ Add the following to your `init.scm`:
                          #:shell-key #\\
                          #:notifications #t
                          #:container-exclude '()
-                         #:ssh-agent #t)
+                         #:ssh-agent #t
+                         #:git-credentials #t)
 
 ;; Optional: Space x keybindings (see Keybindings below)
 (devcontainer-keymap!)
@@ -69,6 +70,15 @@ the lifecycle commands run, so `postCreateCommand` can clone private repositorie
 `:devcontainer-status` says whether it's on. Anything running in the container can ask
 your agent to sign while the host editor runs, the same as with `ssh -A`. Turn it off with
 `#:ssh-agent #f`.
+
+Git works with your identity and your HTTPS credentials. Commits made in the container use the
+`user.name` and `user.email` your host's git uses for the project. When git in the container needs a
+password or token for an HTTPS remote, it asks your host's git, so whatever stores your
+credentials on the host (`cache`, `store`, a keyring) answers. If the host has nothing stored,
+git asks in the container's terminal, and what you enter is saved on the host the same way a
+host login would be. The container's own git config is touched only to add the helper
+`/opt/hx-steel/bin/dc-git-credential`. As with the agent, anything in the container can ask for
+your stored credentials while the host editor runs; turn this off with `#:git-credentials #f`.
 
 Opening a workspace runs its Dockerfile and lifecycle commands. The first time, the reopen
 menu warns about this. **Choosing an action marks the workspace as trusted.**
@@ -108,6 +118,7 @@ command yourself:
 | `#:shell-key` | `#\\` | The key used with Ctrl to toggle the shell pane. It also works while the container editor has focus. With the default, the plugin binds `Ctrl+\` on the host too. |
 | `#:notifications` | `#t` | Show pop-up notifications (`#f`: status-line messages only). |
 | `#:container-exclude` | `'()` | Plugins (cog names, e.g. `'("xit")`) not to copy into the container. Their `require` lines in the copied `init.scm` are commented out. |
+| `#:git-credentials` | `#t` | Answer the container's git credential requests (HTTPS remotes) with your host's git. Your git identity is passed in either way. |
 | `#:ssh-agent` | `#t` | Forward the host's SSH agent (`$SSH_AUTH_SOCK`) into the container. Applies the next time you open the container. |
 
 ## Supported devcontainer.json

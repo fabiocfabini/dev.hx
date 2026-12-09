@@ -23,6 +23,14 @@ pub fn set_ssh_agent(on: bool) {
     SSH_AGENT.store(on, Ordering::Relaxed);
 }
 
+/// Answer the container's git credential requests (`#:git-credentials`).
+static GIT_CREDENTIALS: AtomicBool = AtomicBool::new(true);
+
+/// `(dc-set-git-credentials! #t)`
+pub fn set_git_credentials(on: bool) {
+    GIT_CREDENTIALS.store(on, Ordering::Relaxed);
+}
+
 /// `(dc-set-container-exclude! "a,b")`: host plugins not to mirror.
 pub fn set_container_exclude(names: String) {
     *MIRROR_EXCLUDE.lock().unwrap() = names
@@ -192,8 +200,10 @@ fn run_start(root: &str, mode: &str, step: &(dyn Fn(&str) + Sync)) -> Result<Con
         extra_mounts: vec![dc_core::editor::volume_mount()],
         ssh_agent: SSH_AGENT
             .load(Ordering::Relaxed)
-            .then(dc_core::agent::host_agent)
+            .then(dc_core::relay::host_agent)
             .flatten(),
+        git_identity: dc_core::git::host_identity(Path::new(root)),
+        git_credentials: GIT_CREDENTIALS.load(Ordering::Relaxed),
     };
     let c = engine::up(&ctx, &spec, &opts)?;
     let helix = dc_core::sync::host_helix_dir();
@@ -243,6 +253,29 @@ impl Job {
             Some(_) if !SSH_AGENT.load(Ordering::Relaxed) => "off".into(),
             Some(_) => "unavailable".into(),
         }
+    }
+
+    /// "<email or name>, HTTPS credentials from the host" etc.; "" before the
+    /// container is up.
+    pub fn git(&self) -> String {
+        let s = self.state.lock().unwrap();
+        let Some(c) = &s.container else {
+            return String::new();
+        };
+        let who = c
+            .env
+            .get("GIT_AUTHOR_EMAIL")
+            .or_else(|| c.env.get("GIT_AUTHOR_NAME"))
+            .map(String::as_str)
+            .unwrap_or("no identity on the host");
+        let creds = if c.git_credentials {
+            "HTTPS credentials from the host"
+        } else if !GIT_CREDENTIALS.load(Ordering::Relaxed) {
+            "credentials off"
+        } else {
+            "credentials unavailable (see the log)"
+        };
+        format!("{who}, {creds}")
     }
 
     /// argv for the container editor; `files` are host paths (with optional

@@ -17,7 +17,8 @@
 ;;                            #:notifications #t
 ;;                            #:shell-key #\\       ; C-<key> toggles the shell pane
 ;;                            #:container-exclude '()  ; host plugins not to copy in
-;;                            #:ssh-agent #t)       ; forward the host's SSH agent
+;;                            #:ssh-agent #t        ; forward the host's SSH agent
+;;                            #:git-credentials #t) ; container git asks the host's git
 ;; Optional keymap, Space x <key> (or another prefix under Space):
 ;;   (devcontainer-keymap!)                 ; or (devcontainer-keymap! #:prefix "d")
 ;; With the default key the plugin also binds C-\ in the host editor's
@@ -60,14 +61,16 @@
                                  #:notifications [notifications #t]
                                  #:shell-key [shell-key #\\]
                                  #:container-exclude [container-exclude '()]
-                                 #:ssh-agent [ssh-agent #t])
+                                 #:ssh-agent [ssh-agent #t]
+                                 #:git-credentials [git-credentials #t])
   (set! *shell-key* shell-key)
   (term-set-host-key! shell-key)
   (set! *on-open* on-open)
   (set! *default-action* default-action)
   (dc-notifications-enabled! notifications)
   (dc-set-container-exclude! (string-join container-exclude ","))
-  (dc-set-ssh-agent! ssh-agent))
+  (dc-set-ssh-agent! ssh-agent)
+  (dc-set-git-credentials! git-credentials))
 
 ;; ---------------------------------------------------------------------------
 ;; Helpers
@@ -285,7 +288,11 @@
                             (let ([agent (if *job* (dc-job-ssh-agent *job*) "")])
                               (if (equal? agent "")
                                   ""
-                                  (string-append "\nSSH agent: " agent))))
+                                  (string-append "\nSSH agent: " agent)))
+                            (let ([git (if *job* (dc-job-git *job*) "")])
+                              (if (equal? git "")
+                                  ""
+                                  (string-append "\nGit: " git))))
              (string-append "On the host. No dev container config above " (get-helix-cwd)))))
    #:duration 8000))
 
