@@ -78,7 +78,8 @@ fn read_request(r: &mut impl BufRead) -> Option<(String, String)> {
 }
 
 /// The host's `git credential` for a helper operation. Never prompts: a
-/// prompt would land in the host editor's terminal. With nothing stored, the
+/// prompt would land in the host editor's terminal, or pop up on the host
+/// for a request made in the container. With nothing stored, the
 /// container's git asks in its own terminal, and the answer it then stores
 /// goes to the host.
 fn host_git_credential(
@@ -98,8 +99,8 @@ fn host_git_credential(
         .current_dir(cwd)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
-        .env_remove("GIT_ASKPASS")
-        .env_remove("SSH_ASKPASS")
+        // Empty, not unset: git then skips core.askPass and SSH_ASKPASS too.
+        .env("GIT_ASKPASS", "")
         .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -200,11 +201,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let creds = home.join("creds");
+        // An askpass program that would put up a prompt on the host.
+        let asked = home.join("asked");
+        let askpass = home.join("askpass");
+        std::fs::write(
+            &askpass,
+            format!("#!/bin/sh\ntouch {}\necho x\n", asked.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            &askpass,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
         std::fs::write(
             home.join(".gitconfig"),
             format!(
-                "[credential]\n\thelper = store --file={}\n",
-                creds.display()
+                "[credential]\n\thelper = store --file={}\n[core]\n\taskPass = {}\n",
+                creds.display(),
+                askpass.display()
             ),
         )
         .unwrap();
@@ -229,8 +244,9 @@ mod tests {
         let answer = ask("get", "protocol=https\nhost=example.com\n");
         assert!(answer.contains("username=me"), "{answer}");
         assert!(answer.contains("password=tok3n"), "{answer}");
-        // Unknown host: no answer (and no prompt).
+        // Unknown host: no answer, and no prompt (not even core.askPass).
         assert_eq!(ask("get", "protocol=https\nhost=other.example\n"), "");
+        assert!(!asked.exists(), "the host's askpass ran");
         // store → the host's helper keeps it.
         assert_eq!(
             ask(
