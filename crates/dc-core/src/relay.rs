@@ -17,6 +17,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -129,58 +130,109 @@ fn dispatch(input: &mut impl Read, conns: &Conns, mut on_open: impl FnMut(u32)) 
     Ok(())
 }
 
-/// Bind the relay's socket at `path` (its directory private to this user).
-/// Ok(None): a live relay already serves `path`.
-fn bind(path: &Path) -> io::Result<Option<UnixListener>> {
+/// How often a relay checks whether its socket is still there.
+const WATCH: Duration = Duration::from_millis(500);
+
+/// Bind at `path` (its directory private to this user). `replace`: remove
+/// whatever is there first; otherwise fail if something is.
+fn bind(path: &Path, replace: bool) -> io::Result<UnixListener> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    if path.exists() {
-        if UnixStream::connect(path).is_ok() {
-            return Ok(None);
+    if replace {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
         }
-        std::fs::remove_file(path)?;
     }
     let l = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    Ok(Some(l))
+    Ok(l)
+}
+
+/// Identifies the file at `path` (device, inode), if there is one.
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(path).ok()?;
+    Some((m.dev(), m.ino()))
+}
+
+/// Accept connections on `listener` and announce each with OPEN.
+fn accept<W: Write + Send + 'static>(
+    listener: UnixListener,
+    out: Arc<Mutex<W>>,
+    conns: Conns,
+    next: Arc<AtomicU32>,
+) {
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let id = next.fetch_add(1, Ordering::Relaxed);
+            let Ok(reader) = stream.try_clone() else {
+                continue;
+            };
+            conns.lock().unwrap().insert(id, stream);
+            if write_frame(&out, OPEN, id, &[]).is_err() {
+                break;
+            }
+            pump_out(reader, id, out.clone(), conns.clone());
+        }
+    });
+}
+
+/// The socket this relay serves, while it serves one.
+struct Owned {
+    /// `file_id` of our socket.
+    id: Option<(u64, u64)>,
+    done: bool,
 }
 
 /// Container side: listen at `path`, carry connections over `input`/`output`
 /// until `input` ends.
+///
+/// The newest relay for a path serves it (each host editor that opens the
+/// container starts one). An older relay keeps its open connections, and
+/// serves the path again once it is gone, i.e. when the newer relay exits.
 pub fn serve<R: Read, W: Write + Send + 'static>(
     path: &Path,
     mut input: R,
     output: W,
 ) -> io::Result<()> {
     let out = Arc::new(Mutex::new(output));
-    let Some(listener) = bind(path)? else {
-        // Another relay serves this socket: report ready and step aside.
-        return write_frame(&out, READY, 0, &[]);
-    };
+    let listener = bind(path, true)?;
+    let owned = Arc::new(Mutex::new(Owned {
+        id: file_id(path),
+        done: false,
+    }));
     write_frame(&out, READY, 0, &[])?;
     let conns: Conns = Arc::default();
+    let next = Arc::new(AtomicU32::new(1));
+    accept(listener, out.clone(), conns.clone(), next.clone());
     {
+        let (path, owned) = (path.to_path_buf(), owned.clone());
         let (out, conns) = (out.clone(), conns.clone());
-        std::thread::spawn(move || {
-            let mut next = 1u32;
-            for stream in listener.incoming().flatten() {
-                let id = next;
-                next = next.wrapping_add(1).max(1);
-                let Ok(reader) = stream.try_clone() else {
-                    continue;
-                };
-                conns.lock().unwrap().insert(id, stream);
-                if write_frame(&out, OPEN, id, &[]).is_err() {
-                    break;
+        std::thread::spawn(move || loop {
+            std::thread::sleep(WATCH);
+            let mut o = owned.lock().unwrap();
+            if o.done {
+                break;
+            }
+            if file_id(&path).is_none() {
+                // Another relay may bind it first: then it serves.
+                if let Ok(l) = bind(&path, false) {
+                    o.id = file_id(&path);
+                    accept(l, out.clone(), conns.clone(), next.clone());
                 }
-                pump_out(reader, id, out.clone(), conns.clone());
             }
         });
     }
     let result = dispatch(&mut input, &conns, |_| {});
-    let _ = std::fs::remove_file(path);
+    let mut o = owned.lock().unwrap();
+    o.done = true;
+    // Leave the socket of a newer relay alone.
+    if o.id.is_some() && file_id(path) == o.id {
+        let _ = std::fs::remove_file(path);
+    }
     result
 }
 
@@ -291,8 +343,12 @@ pub fn host_agent() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    /// A fake agent that answers each message with it reversed.
-    fn fake_agent(path: &Path) {
+    fn reversed(b: &[u8]) -> Vec<u8> {
+        b.iter().rev().copied().collect()
+    }
+
+    /// A fake agent that answers each message with `answer` of it.
+    fn fake_agent(path: &Path, answer: fn(&[u8]) -> Vec<u8>) {
         let l = UnixListener::bind(path).unwrap();
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
@@ -303,9 +359,7 @@ mod tests {
                         if n == 0 {
                             break;
                         }
-                        let mut r = buf[..n].to_vec();
-                        r.reverse();
-                        if s.write_all(&r).is_err() {
+                        if s.write_all(&answer(&buf[..n])).is_err() {
                             break;
                         }
                     }
@@ -333,7 +387,7 @@ mod tests {
     fn relays_connections_to_the_agent() {
         let dir = tempfile::tempdir().unwrap();
         let agent = dir.path().join("agent");
-        fake_agent(&agent);
+        fake_agent(&agent, reversed);
         let sock = dir.path().join("relay/agent.sock");
         // relay → host and host → relay channels.
         let (up_w, up_r) = UnixStream::pair().unwrap();
@@ -356,10 +410,70 @@ mod tests {
         let mut buf = [0u8; 3];
         b.read_exact(&mut buf).unwrap();
         assert_eq!(&buf, b"zyx");
-        // A second relay for the same socket steps aside.
-        let (w, mut r) = UnixStream::pair().unwrap();
-        serve(&sock, io::empty(), w).unwrap();
-        assert!(matches!(read_frame(&mut r), Ok(Some((READY, _, _)))));
+    }
+
+    /// Start a relay for `sock` whose connections go to `agent`. Shutting
+    /// down the returned stream ends the relay, as a host editor exiting does.
+    fn relay(sock: &Path, agent: PathBuf) -> (UnixStream, std::thread::JoinHandle<()>) {
+        let (up_w, up_r) = UnixStream::pair().unwrap();
+        let (down_w, down_r) = UnixStream::pair().unwrap();
+        let t = {
+            let sock = sock.to_path_buf();
+            std::thread::spawn(move || serve(&sock, down_r, up_w).unwrap())
+        };
+        let input = down_w.try_clone().unwrap();
+        connect(up_r, down_w, Arc::new(move || UnixStream::connect(&agent))).unwrap();
+        (input, t)
+    }
+
+    fn ask(sock: &Path, msg: &[u8]) -> io::Result<Vec<u8>> {
+        let mut c = UnixStream::connect(sock)?;
+        c.set_read_timeout(Some(Duration::from_secs(2)))?;
+        c.write_all(msg)?;
+        let mut buf = vec![0u8; msg.len()];
+        c.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// Two host editors on one container: the newer relay serves the socket;
+    /// when it exits, the older one serves it again.
+    #[test]
+    fn newest_relay_serves_then_the_older_takes_back_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rev, up) = (dir.path().join("rev"), dir.path().join("up"));
+        fake_agent(&rev, reversed);
+        fake_agent(&up, |b| b.to_ascii_uppercase());
+        let sock = dir.path().join("relay/agent.sock");
+        let (old_in, old) = relay(&sock, rev);
+        let mut kept = UnixStream::connect(&sock).unwrap();
+        let (new_in, new) = relay(&sock, up);
+        assert_eq!(ask(&sock, b"abc").unwrap(), b"ABC");
+        // The older relay's open connection still works.
+        kept.write_all(b"abc").unwrap();
+        let mut buf = [0u8; 3];
+        kept.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"cba");
+        new_in.shutdown(Shutdown::Write).unwrap();
+        new.join().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match ask(&sock, b"abc") {
+                Ok(a) => {
+                    assert_eq!(a, b"cba");
+                    break;
+                }
+                Err(e) if std::time::Instant::now() > deadline => {
+                    panic!("the older relay did not take over: {e}")
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+        let mode = std::fs::metadata(&sock).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // The last relay to exit removes the socket.
+        old_in.shutdown(Shutdown::Write).unwrap();
+        old.join().unwrap();
+        assert!(!sock.exists());
     }
 
     #[test]
