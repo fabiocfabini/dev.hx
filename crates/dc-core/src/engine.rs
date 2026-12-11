@@ -167,13 +167,16 @@ impl Ctx<'_> {
     }
 }
 
+/// The program's file name and first argument, e.g. `docker build`.
 fn program_name(cmd: &Command) -> String {
-    let args: Vec<_> = cmd
-        .get_args()
-        .take(1)
-        .map(|a| a.to_string_lossy().to_string())
-        .collect();
-    format!("docker {}", args.join(" "))
+    let program = Path::new(cmd.get_program())
+        .file_name()
+        .unwrap_or(cmd.get_program());
+    std::iter::once(program)
+        .chain(cmd.get_args().take(1))
+        .map(|a| a.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn show(cmd: &Command) -> String {
@@ -818,6 +821,17 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         assert_eq!(a, expected);
+    }
+
+    #[test]
+    fn program_names() {
+        let mut c = Command::new("/usr/local/bin/docker");
+        c.args(["build", "-t", "x"]);
+        assert_eq!(program_name(&c), "docker build");
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "make init"]);
+        assert_eq!(program_name(&c), "sh -c");
+        assert_eq!(program_name(&Command::new("./init.sh")), "init.sh");
     }
 
     #[test]
