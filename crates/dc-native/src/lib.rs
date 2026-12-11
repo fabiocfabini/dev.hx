@@ -147,12 +147,11 @@ impl Term {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let mut s = st.lock().unwrap();
-                        let replies = queries::replies(&buf[..n], &s.parser);
                         let mut carry = std::mem::take(&mut s.osc_carry);
                         let reqs = queries::host_requests(&mut carry, &buf[..n]);
                         s.osc_carry = carry;
                         s.requests.extend(reqs);
-                        s.parser.process(&buf[..n]);
+                        let replies = queries::process(&mut s.parser, &buf[..n]);
                         if !replies.is_empty() {
                             let _ = s.writer.write_all(&replies);
                             let _ = s.writer.flush();
@@ -437,16 +436,52 @@ mod queries {
         }
     }
 
-    pub fn replies(chunk: &[u8], parser: &vt100::Parser) -> Vec<u8> {
+    /// Queries we answer: primary device attributes, cursor position.
+    const QUERIES: &[&[u8]] = &[b"\x1b[c", b"\x1b[0c", b"\x1b[6n"];
+
+    /// Feed `chunk` to `parser`, answering each query in it as the screen
+    /// is at that point (a cursor move before the query counts).
+    pub fn process(parser: &mut vt100::Parser, chunk: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        let find = |pat: &[u8]| chunk.windows(pat.len()).any(|w| w == pat);
-        if find(b"\x1b[c") || find(b"\x1b[0c") {
-            out.extend_from_slice(b"\x1b[?62;22c");
+        let mut pos = 0;
+        while let Some((at, q)) = QUERIES
+            .iter()
+            .filter_map(|q| {
+                chunk[pos..]
+                    .windows(q.len())
+                    .position(|w| w == *q)
+                    .map(|i| (pos + i, *q))
+            })
+            .min_by_key(|(i, _)| *i)
+        {
+            let end = at + q.len();
+            parser.process(&chunk[pos..end]);
+            if q == b"\x1b[6n" {
+                let (r, c) = parser.screen().cursor_position();
+                out.extend_from_slice(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
+            } else {
+                out.extend_from_slice(b"\x1b[?62;22c");
+            }
+            pos = end;
         }
-        if find(b"\x1b[6n") {
-            let (r, c) = parser.screen().cursor_position();
-            out.extend_from_slice(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
-        }
+        parser.process(&chunk[pos..]);
         out
+    }
+
+    #[test]
+    fn answers_queries_where_they_are() {
+        let mut p = vt100::Parser::new(24, 80, 0);
+        assert_eq!(process(&mut p, b"\x1b[5;10H\x1b[6n"), b"\x1b[5;10R");
+        // Output after the query doesn't move the reported position.
+        let mut p = vt100::Parser::new(24, 80, 0);
+        assert_eq!(process(&mut p, b"abc\x1b[6ndefg"), b"\x1b[1;4R");
+        assert_eq!(p.screen().cursor_position(), (0, 7));
+        // Each query gets its answer, in order.
+        let mut p = vt100::Parser::new(24, 80, 0);
+        assert_eq!(
+            process(&mut p, b"\x1b[c\x1b[2;2H\x1b[6n\x1b[0c"),
+            b"\x1b[?62;22c\x1b[2;2R\x1b[?62;22c"
+        );
+        assert!(process(&mut p, b"plain text").is_empty());
     }
 }
