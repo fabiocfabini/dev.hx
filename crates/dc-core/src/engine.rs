@@ -519,7 +519,9 @@ fn resolve_remote_env(
         .iter()
         .map(|(k, v)| {
             let mut s = v.clone();
-            while let Some(i) = s.find("${containerEnv:") {
+            // Search on after each value put in, which may itself hold `${`.
+            let mut from = 0;
+            while let Some(i) = s[from..].find("${containerEnv:").map(|i| from + i) {
                 let Some(j) = s[i..].find('}') else { break };
                 let spec = &s[i + 15..i + j];
                 let (name, default) = spec.split_once(':').unwrap_or((spec, ""));
@@ -528,6 +530,7 @@ fn resolve_remote_env(
                     .cloned()
                     .unwrap_or_else(|| default.to_string());
                 s.replace_range(i..i + j + 1, &val);
+                from = i + val.len();
             }
             (k.clone(), s)
         })
@@ -902,5 +905,17 @@ mod tests {
         let r = resolve_remote_env(&s, &ce);
         assert_eq!(r["PATH"], "/usr/bin:/extra");
         assert_eq!(r["X"], "dflt");
+        // A value that itself looks like a variable is put in as is.
+        let s = spec(json!({"image": "i", "remoteEnv": {
+            "Y": "${containerEnv:SELF}+${containerEnv:A}",
+            "Z": "${containerEnv:A"
+        }}));
+        let ce = BTreeMap::from([
+            ("SELF".to_string(), "${containerEnv:SELF}".to_string()),
+            ("A".to_string(), "a".to_string()),
+        ]);
+        let r = resolve_remote_env(&s, &ce);
+        assert_eq!(r["Y"], "${containerEnv:SELF}+a");
+        assert_eq!(r["Z"], "${containerEnv:A");
     }
 }
