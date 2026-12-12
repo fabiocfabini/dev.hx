@@ -173,12 +173,12 @@ pub fn ensure(ctx: &Ctx) -> Result<String, String> {
         cmd.arg("--build-arg").arg(format!("STAMP={}", stamp()));
         cmd.arg("-");
         let context = build_context().map_err(|e| e.to_string())?;
-        ctx.run_logged_pub(&mut cmd, Some(&context))
+        ctx.run_logged(&mut cmd, Some(&context))
             .map_err(|e| format!("building the editor image failed: {e}"))?;
     }
     (ctx.step)("installing-editor");
     // A new named volume is filled with the image's content at /opt/hx-steel.
-    ctx.run_logged_pub(
+    ctx.run_logged(
         std::process::Command::new(&ctx.docker).args([
             "run",
             "--rm",

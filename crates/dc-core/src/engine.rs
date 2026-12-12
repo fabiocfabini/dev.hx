@@ -109,7 +109,7 @@ impl Ctx<'_> {
     }
 
     /// Run with stdout+stderr appended to the log; Err holds the last lines.
-    fn run_logged(&self, cmd: &mut Command, stdin: Option<&[u8]>) -> Result<(), String> {
+    pub fn run_logged(&self, cmd: &mut Command, stdin: Option<&[u8]>) -> Result<(), String> {
         self.log_line(&format!("$ {}", show(cmd)));
         let f = File::options()
             .create(true)
@@ -140,10 +140,6 @@ impl Ctx<'_> {
                     .unwrap_or_default()
             ))
         }
-    }
-
-    pub fn run_logged_pub(&self, cmd: &mut Command, stdin: Option<&[u8]>) -> Result<(), String> {
-        self.run_logged(cmd, stdin)
     }
 
     /// Run and capture stdout (stderr to the log).
