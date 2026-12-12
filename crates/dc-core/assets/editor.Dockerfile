@@ -40,17 +40,18 @@ RUN cp -R /src/helix/runtime /opt/hx-steel/runtime \
 # Plugins into a Steel home inside the volume. Users get a writable home of
 # their own whose cogs/native entries link here (the fork writes into
 # $STEEL_HOME/cogs/helix at start-up).
+# Then the container side of SSH agent and git credential forwarding, built
+# in forge's cargo target. Selecting dc-native too gives the dependencies the
+# same features as forge's build, so only the two binaries are compiled.
 ENV STEEL_HOME=/opt/hx-steel/steel PATH=/opt/hx-steel/bin:$PATH
 COPY plugin /src/plugin
 RUN mkdir -p $STEEL_HOME && cd /src/plugin && forge install --force \
- && rm -rf $STEEL_HOME/cached-modules $STEEL_HOME/target \
  && test -f $STEEL_HOME/native/libdc_native.so \
- && ls $STEEL_HOME/native $STEEL_HOME/cogs
-
-# Container side of SSH agent and git credential forwarding.
-RUN cd /src/plugin && cargo build --release --locked -p dc-core --bins \
- && install -m 755 target/release/dc-relay target/release/dc-git-credential /opt/hx-steel/bin/ \
- && rm -rf target /usr/local/cargo/registry/src
+ && ls $STEEL_HOME/native $STEEL_HOME/cogs \
+ && t=$(echo $STEEL_HOME/target/*) && test -d "$t" \
+ && CARGO_TARGET_DIR="$t" cargo build --release --locked -p dc-core -p dc-native --bins \
+ && install -m 755 "$t/release/dc-relay" "$t/release/dc-git-credential" /opt/hx-steel/bin/ \
+ && rm -rf $STEEL_HOME/cached-modules $STEEL_HOME/target /usr/local/cargo/registry/src
 
 FROM debian:bullseye-slim
 COPY --from=build /opt/hx-steel /opt/hx-steel
