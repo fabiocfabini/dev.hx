@@ -408,7 +408,12 @@ mod tests {
     fn build_context_has_every_plugin_source() {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut want = Vec::new();
-        for dir in ["", "crates/dc-core/src", "crates/dc-native/src"] {
+        for dir in [
+            "",
+            "crates/dc-core/src",
+            "crates/dc-core/src/bin",
+            "crates/dc-native/src",
+        ] {
             for e in std::fs::read_dir(repo.join(dir)).unwrap() {
                 let name = e.unwrap().file_name().into_string().unwrap();
                 let ext = if dir.is_empty() { ".scm" } else { ".rs" };
