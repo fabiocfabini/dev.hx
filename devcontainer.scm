@@ -17,6 +17,7 @@
 ;;                            #:notifications #t
 ;;                            #:shell-key #\\       ; C-<key> toggles the shell pane
 ;;                            #:container-exclude '()  ; host plugins not to copy in
+;;                            #:container-grammars '() ; extra grammars, e.g. '("zig")
 ;;                            #:ssh-agent #t        ; forward the host's SSH agent
 ;;                            #:git-credentials #t) ; container git asks the host's git
 ;; Optional keymap, Space x <key> (or another prefix under Space):
@@ -61,6 +62,7 @@
                                  #:notifications [notifications #t]
                                  #:shell-key [shell-key #\\]
                                  #:container-exclude [container-exclude '()]
+                                 #:container-grammars [container-grammars '()]
                                  #:ssh-agent [ssh-agent #t]
                                  #:git-credentials [git-credentials #t])
   (set! *shell-key* shell-key)
@@ -69,6 +71,7 @@
   (set! *default-action* default-action)
   (dc-notifications-enabled! notifications)
   (dc-set-container-exclude! (string-join container-exclude ","))
+  (dc-set-container-grammars! (string-join container-grammars ","))
   (dc-set-ssh-agent! ssh-agent)
   (dc-set-git-credentials! git-credentials))
 

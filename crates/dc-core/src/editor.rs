@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
 
 use crate::engine::{exec_args, put_files, Container, Ctx, UpOptions};
 use crate::errors::context;
@@ -45,6 +46,95 @@ const PINS: &[(&str, &str)] = &[
     ("STEEL_REV", "b4c8eb61d75926527ef56a15d61ef09cc7a1bbc2"),
 ];
 const DOCKERFILE: &str = include_str!("../assets/editor.Dockerfile");
+
+/// Tree-sitter grammars built into the editor (grammar names from Helix's
+/// languages.toml, which can differ from language names).
+pub const DEFAULT_GRAMMARS: &[&str] = &[
+    "bash",
+    "c",
+    "capnp",
+    "cmake",
+    "comment",
+    "cpp",
+    "css",
+    "csv",
+    "cython",
+    "devicetree",
+    "diff",
+    "dockerfile",
+    "fortran",
+    "gas",
+    "git-config",
+    "git-rebase",
+    "gitattributes",
+    "gitcommit",
+    "gitignore",
+    "glsl",
+    "go",
+    "hosts",
+    "html",
+    "ini",
+    "jinja2",
+    "json",
+    "json5",
+    "just",
+    "kconfig",
+    "llvm",
+    "llvm-mir",
+    "make",
+    "markdown",
+    "markdown_inline",
+    "meson",
+    "nasm",
+    "properties",
+    "proto",
+    "python",
+    "regex",
+    "requirements",
+    "rst",
+    "rust",
+    "scheme",
+    "sql",
+    "strace",
+    "toml",
+    "xml",
+    "yaml",
+];
+
+/// Grammars to build besides DEFAULT_GRAMMARS (`#:container-grammars`).
+static EXTRA_GRAMMARS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Set the extra grammars; changing them builds a new editor version.
+pub fn set_extra_grammars(names: Vec<String>) {
+    *EXTRA_GRAMMARS.lock().unwrap() = names;
+}
+
+/// DEFAULT_GRAMMARS plus the extra ones, sorted and without repeats.
+pub fn grammars() -> Vec<String> {
+    with_defaults(&EXTRA_GRAMMARS.lock().unwrap())
+}
+
+fn with_defaults(extra: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = DEFAULT_GRAMMARS.iter().map(|g| g.to_string()).collect();
+    all.extend(extra.iter().cloned());
+    all.sort();
+    all.dedup();
+    all
+}
+
+fn check_grammars(names: &[String]) -> Result<(), String> {
+    let valid = |g: &String| {
+        !g.is_empty()
+            && g.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    match names.iter().find(|g| !valid(g)) {
+        Some(g) => Err(format!(
+            "\"{g}\" in #:container-grammars isn't a grammar name (letters, digits, - and _)."
+        )),
+        None => Ok(()),
+    }
+}
 
 /// The plugin's own files, as they are copied into the image build context
 /// (under `plugin/`): the Steel sources and the crates forge builds.
@@ -89,10 +179,15 @@ pub fn pins() -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Identifies one editor build: pins + Dockerfile + plugin sources.
+/// Identifies one editor build: pins + grammars + Dockerfile + plugin sources.
 pub fn stamp() -> String {
+    stamp_for(&grammars())
+}
+
+fn stamp_for(grammars: &[String]) -> String {
     let pins: String = PINS.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-    let mut parts: Vec<&[u8]> = vec![pins.as_bytes(), DOCKERFILE.as_bytes()];
+    let grammars = grammars.join(" ");
+    let mut parts: Vec<&[u8]> = vec![pins.as_bytes(), grammars.as_bytes(), DOCKERFILE.as_bytes()];
     for (path, data) in PLUGIN_FILES {
         parts.push(path.as_bytes());
         parts.push(data);
@@ -201,7 +296,9 @@ fn docker_ok(ctx: &Ctx, args: &[&str]) -> bool {
 /// Make sure the editor volume exists and is filled; build the image first
 /// if needed (the slow part: once per machine and plugin version).
 pub fn ensure(ctx: &Ctx) -> Result<String, String> {
-    let stamp = stamp();
+    let grammars = grammars();
+    check_grammars(&grammars)?;
+    let stamp = stamp_for(&grammars);
     let tag = image_tag();
     let check = format!("test -f /vol/{stamp}/.stamp && test -x /vol/{stamp}/bin/hx");
     let vol = |mode: &str| format!("type=volume,source={VOLUME},target=/vol{mode}");
@@ -232,6 +329,8 @@ pub fn ensure(ctx: &Ctx) -> Result<String, String> {
         }
         cmd.arg("--build-arg").arg(format!("JOBS={}", jobs(ctx)));
         cmd.arg("--build-arg").arg(format!("STAMP={stamp}"));
+        cmd.arg("--build-arg")
+            .arg(format!("GRAMMARS={}", grammars.join(" ")));
         cmd.arg("-");
         let build_ctx = build_context().map_err(|e| e.to_string())?;
         ctx.run_logged(&mut cmd, Some(&build_ctx))
@@ -585,6 +684,30 @@ mod tests {
             manifest.contains(&pins()["STEEL_REV"][..]),
             "STEEL_REV must equal the steel-core rev in crates/dc-native/Cargo.toml"
         );
+    }
+
+    #[test]
+    fn extra_grammars_join_the_defaults_and_change_the_stamp() {
+        let names = |v: &[&str]| v.iter().map(|g| g.to_string()).collect::<Vec<_>>();
+        let defaults = with_defaults(&[]);
+        assert!(defaults.contains(&"cpp".to_string()));
+        assert!(defaults.contains(&"gitcommit".to_string()));
+        assert_eq!(with_defaults(&names(&["cpp", "rust"])), defaults);
+        let more = with_defaults(&names(&["zig", "elixir"]));
+        assert_eq!(more.len(), defaults.len() + 2);
+        assert!(more.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(stamp_for(&defaults), stamp_for(&defaults));
+        assert_ne!(stamp_for(&defaults), stamp_for(&more));
+        assert_eq!(
+            stamp_for(&with_defaults(&names(&["zig", "elixir"]))),
+            stamp_for(&with_defaults(&names(&["elixir", "zig", "zig"])))
+        );
+        assert!(check_grammars(&more).is_ok());
+        assert!(check_grammars(&names(&["c-sharp", "markdown_inline"])).is_ok());
+        for bad in ["zig\"]", "a b", "", "x;rm"] {
+            let err = check_grammars(&names(&["rust", bad])).unwrap_err();
+            assert!(err.contains("#:container-grammars"), "{err}");
+        }
     }
 
     #[test]

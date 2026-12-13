@@ -103,6 +103,7 @@ command yourself:
 | `#:shell-key` | `#\\` | The key used with Ctrl to toggle the shell pane. It also works while the container editor has focus. With the default, the plugin binds `Ctrl+\` on the host too. |
 | `#:notifications` | `#t` | Show pop-up notifications (`#f`: status-line messages only). |
 | `#:container-exclude` | `'()` | Plugins (cog names, e.g. `'("xit")`) not to copy into the container. Their `require` lines in the copied `init.scm` are commented out. |
+| `#:container-grammars` | `'()` | Extra tree-sitter grammars for the container editor, by grammar name (e.g. `'("zig" "elixir")`). Built in: C, C++, CMake and their tooling, Python, Rust, Go, Scheme, shell, and common data and config formats (CSV, JSON, YAML, TOML, XML, INI, SQL, Markdown, HTML, Dockerfile, git files). Changing this list rebuilds the container editor the next time you open a container (a few minutes). |
 | `#:git-credentials` | `#t` | Answer the container's git credential requests (HTTPS remotes) with your host's git. Your git identity is passed in either way. |
 | `#:ssh-agent` | `#t` | Forward the host's SSH agent (`$SSH_AUTH_SOCK`) into the container. Applies the next time you open the container. |
 

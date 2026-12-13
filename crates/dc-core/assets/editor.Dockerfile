@@ -1,4 +1,4 @@
-# devcontainer.hx editor image: the pinned Steel Helix, forge, the curated
+# devcontainer.hx editor image: the pinned Steel Helix, forge, the chosen
 # grammars, notify.hx and this plugin (with its native library),
 # all under /opt/hx-steel. Built once per machine; its content is copied into
 # a named volume that dev containers mount read-only.
@@ -24,15 +24,14 @@ RUN cd /src/helix && HELIX_DISABLE_AUTO_GRAMMAR_BUILD=1 \
     cargo install --locked --root /opt/hx-steel --path helix-term --features steel,git \
  && rm -rf /usr/local/cargo/registry/src
 
-# Runtime + curated grammars (a failing grammar host must not fail the build).
+# Runtime + grammars (a failing grammar host must not fail the build). The
+# list is declared here so changing it keeps the layers above cached.
+ARG GRAMMARS
 RUN cp -R /src/helix/runtime /opt/hx-steel/runtime \
  && rm -rf /opt/hx-steel/runtime/grammars && mkdir -p /opt/hx-steel/runtime/grammars /tmp/gcfg/helix \
  && ln -s /opt/hx-steel/runtime /tmp/gcfg/helix/runtime \
- && printf '%s\n' 'use-grammars = { only = [' \
-      '"rust", "toml", "json", "yaml", "markdown", "markdown_inline", "bash",' \
-      '"python", "javascript", "typescript", "tsx", "scheme", "dockerfile",' \
-      '"git-commit", "git-rebase", "git-config", "diff", "comment", "regex", "html", "css", "c", "make", "go"' \
-      '] }' > /tmp/gcfg/helix/languages.toml \
+ && printf 'use-grammars = { only = [%s] }\n' \
+      "$(printf '"%s", ' $GRAMMARS)" > /tmp/gcfg/helix/languages.toml \
  && (XDG_CONFIG_HOME=/tmp/gcfg HELIX_RUNTIME=/opt/hx-steel/runtime /opt/hx-steel/bin/hx --grammar fetch || true) \
  && (XDG_CONFIG_HOME=/tmp/gcfg HELIX_RUNTIME=/opt/hx-steel/runtime /opt/hx-steel/bin/hx --grammar build || true) \
  && rm -rf /opt/hx-steel/runtime/grammars/sources /tmp/gcfg

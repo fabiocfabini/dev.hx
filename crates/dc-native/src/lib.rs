@@ -52,6 +52,10 @@ fn create_module() -> FFIModule {
         .register_fn(
             "dc-set-container-exclude!",
             engine_ffi::set_container_exclude,
+        )
+        .register_fn(
+            "dc-set-container-grammars!",
+            engine_ffi::set_container_grammars,
         );
     module
 }

@@ -30,7 +30,8 @@
                           dc-job-git
                           dc-set-git-credentials!
                           dc-set-keymap-prefix!
-                          dc-set-container-exclude!))
+                          dc-set-container-exclude!
+                          dc-set-container-grammars!))
 
 (provide term-spawn
          term-key!
@@ -62,4 +63,5 @@
          dc-job-git
          dc-set-git-credentials!
          dc-set-keymap-prefix!
-         dc-set-container-exclude!)
+         dc-set-container-exclude!
+         dc-set-container-grammars!)

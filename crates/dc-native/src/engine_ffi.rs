@@ -41,6 +41,19 @@ pub fn set_container_exclude(names: String) {
         .collect();
 }
 
+/// `(dc-set-container-grammars! "zig,elixir")`: grammars to build into the
+/// container editor besides the default ones.
+pub fn set_container_grammars(names: String) {
+    dc_core::editor::set_extra_grammars(
+        names
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    );
+}
+
 /// `(dc-set-keymap-prefix! "x")`
 pub fn set_keymap_prefix(prefix: String) {
     *KEYMAP.lock().unwrap() = Some(prefix);
