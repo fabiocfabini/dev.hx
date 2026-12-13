@@ -1,14 +1,29 @@
 //! The container editor: an image with the pinned Steel Helix and plugins,
-//! copied once into a named volume that every dev container mounts
-//! read-only at /opt/hx-steel, plus the per-user setup on each entry.
+//! copied into a named volume that every dev container mounts read-only,
+//! plus the per-user setup on each entry.
+//!
+//! The volume keeps each editor version in a directory named by its stamp,
+//! so a new plugin version is added to the volume while containers keep
+//! their mount. On each entry the host links `/opt/hx-steel` in the
+//! container to its own version, and every path below goes through that
+//! link: the editor is built at /opt/hx-steel, and it stays there.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::engine::{exec_args, put_files, Container, Ctx};
+use crate::engine::{exec_args, put_files, Container, Ctx, UpOptions};
 use crate::util::{fnv, hex16, Entry, SyncThemes};
 
+/// Where the editor is in a container: a link into VOLUME_TARGET.
 pub const PREFIX: &str = "/opt/hx-steel";
+
+/// The editor volume, and where dev containers mount it.
+pub const VOLUME: &str = "devcontainer-hx-editor";
+pub const VOLUME_TARGET: &str = "/opt/dev.hx-editor";
+
+/// Editor versions kept in the volume besides the current one, for
+/// containers still running an older editor.
+const KEEP_OLD: usize = 2;
 
 macro_rules! repo_file {
     ($p:literal) => {
@@ -88,14 +103,59 @@ pub fn image_tag() -> String {
 }
 
 pub fn volume_name() -> String {
-    format!("devcontainer-hx-editor-{}", stamp())
+    VOLUME.to_string()
 }
 
 /// `--mount` value for dev containers.
 pub fn volume_mount() -> String {
+    format!("type=volume,source={VOLUME},target={VOLUME_TARGET},readonly")
+}
+
+/// Options for bringing up a dev container with the editor in it.
+pub fn with_editor(opts: UpOptions) -> UpOptions {
+    UpOptions {
+        extra_mounts: vec![volume_mount()],
+        root_setup: Some(link_script(&stamp())),
+        ..opts
+    }
+}
+
+/// Run as root in the container: point PREFIX at editor version `stamp`.
+pub fn link_script(stamp: &str) -> String {
     format!(
-        "type=volume,source={},target={PREFIX},readonly",
-        volume_name()
+        r#"v={VOLUME_TARGET}/{stamp}
+test -x "$v/bin/hx" || {{ echo "error: the editor volume has no $v" >&2; exit 1; }}
+if [ -e {PREFIX} ] && [ ! -L {PREFIX} ]; then
+  echo "error: {PREFIX} already exists in the container" >&2; exit 1
+fi
+mkdir -p /opt && ln -sfn "$v" {PREFIX}"#
+    )
+}
+
+/// Run in the editor image with the volume at /vol: add this version if it
+/// isn't there yet (copied aside, then renamed into place, so a version
+/// directory is always complete), and drop old versions but KEEP_OLD.
+fn install_script(stamp: &str) -> String {
+    install_script_in(stamp, PREFIX, "/vol")
+}
+
+fn install_script_in(stamp: &str, src: &str, vol: &str) -> String {
+    format!(
+        r#"set -e
+cd '{vol}'
+[ -f {stamp}/.stamp ] || rm -rf {stamp}
+if [ ! -d {stamp} ]; then
+  t=.tmp-{stamp}-$$
+  rm -rf "$t"
+  cp -a '{src}' "$t"
+  mv -T "$t" {stamp} 2>/dev/null || rm -rf "$t"
+  touch {stamp}
+fi
+test -x {stamp}/bin/hx
+ls -1dt -- */ | sed 's#/$##' | grep -E '^[0-9a-f]{{12}}$' | grep -vx {stamp} \
+  | tail -n +{keep} | xargs -r rm -rf --
+find . -maxdepth 1 -name '.tmp-*' -mmin +60 -exec rm -rf {{}} +"#,
+        keep = KEEP_OLD + 1
     )
 }
 
@@ -139,28 +199,27 @@ fn docker_ok(ctx: &Ctx, args: &[&str]) -> bool {
 /// Make sure the editor volume exists and is filled; build the image first
 /// if needed (the slow part: once per machine and plugin version).
 pub fn ensure(ctx: &Ctx) -> Result<String, String> {
-    let volume = volume_name();
-    let check = format!("test -f {PREFIX}/.stamp && test -x {PREFIX}/bin/hx");
-    if docker_ok(ctx, &["volume", "inspect", &volume])
-        && docker_ok(
-            ctx,
-            &[
-                "run",
-                "--rm",
-                "--mount",
-                &volume_mount(),
-                "--entrypoint",
-                "/bin/sh",
-                &image_tag(),
-                "-c",
-                &check,
-            ],
-        )
-    {
-        prune_outdated(ctx);
-        return Ok(volume);
-    }
+    let stamp = stamp();
     let tag = image_tag();
+    let check = format!("test -f /vol/{stamp}/.stamp && test -x /vol/{stamp}/bin/hx");
+    let vol = |mode: &str| format!("type=volume,source={VOLUME},target=/vol{mode}");
+    if docker_ok(
+        ctx,
+        &[
+            "run",
+            "--rm",
+            "--mount",
+            &vol(",readonly"),
+            "--entrypoint",
+            "/bin/sh",
+            &tag,
+            "-c",
+            &check,
+        ],
+    ) {
+        prune_outdated(ctx);
+        return Ok(VOLUME.to_string());
+    }
     if !docker_ok(ctx, &["image", "inspect", &tag]) {
         (ctx.step)("building-editor");
         let p = pins();
@@ -170,33 +229,35 @@ pub fn ensure(ctx: &Ctx) -> Result<String, String> {
             cmd.arg("--build-arg").arg(format!("{key}={value}"));
         }
         cmd.arg("--build-arg").arg(format!("JOBS={}", jobs(ctx)));
-        cmd.arg("--build-arg").arg(format!("STAMP={}", stamp()));
+        cmd.arg("--build-arg").arg(format!("STAMP={stamp}"));
         cmd.arg("-");
         let context = build_context().map_err(|e| e.to_string())?;
         ctx.run_logged(&mut cmd, Some(&context))
             .map_err(|e| format!("building the editor image failed: {e}"))?;
     }
     (ctx.step)("installing-editor");
-    // A new named volume is filled with the image's content at /opt/hx-steel.
     ctx.run_logged(
         std::process::Command::new(&ctx.docker).args([
             "run",
             "--rm",
             "--mount",
-            &format!("type=volume,source={volume},target={PREFIX}"),
+            &vol(""),
+            "--entrypoint",
+            "/bin/sh",
             &tag,
-            "/opt/hx-steel/bin/hx",
-            "--version",
+            "-c",
+            &install_script(&stamp),
         ]),
         None,
     )?;
     prune_outdated(ctx);
-    Ok(volume)
+    Ok(VOLUME.to_string())
 }
 
-/// Remove editor images and volumes of other stamps. A volume still mounted
-/// by some container can't be removed; it goes once that container is
-/// recreated (the engine recreates containers that lack the current volume).
+/// Remove editor images of other stamps, and the per-version volumes of
+/// earlier plugin versions. Such a volume still mounted by some container
+/// can't be removed; it goes once that container is recreated (the engine
+/// recreates containers that lack the editor volume).
 fn prune_outdated(ctx: &Ctx) {
     let list = |args: &[&str]| -> Vec<String> {
         std::process::Command::new(&ctx.docker)
@@ -432,6 +493,62 @@ mod tests {
         }
     }
 
+    /// The install script adds a version once and keeps KEEP_OLD older ones.
+    #[test]
+    fn install_adds_the_version_and_drops_old_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, vol) = (dir.path().join("src"), dir.path().join("vol"));
+        let sh = |script: &str| {
+            let o = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        sh(&format!(
+            "mkdir -p {s}/bin && touch {s}/.stamp && printf '#!/bin/sh\n' > {s}/bin/hx && chmod +x {s}/bin/hx",
+            s = src.display()
+        ));
+        // Four older versions (oldest first), a half-copied one, a stale
+        // temporary copy and something that isn't ours.
+        let old = [
+            "000000000001",
+            "000000000002",
+            "000000000003",
+            "000000000004",
+        ];
+        for (i, v) in old.iter().enumerate() {
+            sh(&format!(
+                "mkdir -p {d}/{v} && touch -d '2026-01-0{} 00:00' {d}/{v}",
+                i + 1,
+                d = vol.display()
+            ));
+        }
+        sh(&format!(
+            "mkdir -p {d}/abcdefabcdef {d}/.tmp-x {d}/mine && touch -d '2026-01-01' {d}/.tmp-x",
+            d = vol.display()
+        ));
+        let script = install_script_in(
+            "abcdefabcdef",
+            &src.display().to_string(),
+            &vol.display().to_string(),
+        );
+        sh(&script);
+        let mut have: Vec<String> = std::fs::read_dir(&vol)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        have.sort();
+        assert_eq!(
+            have,
+            ["000000000003", "000000000004", "abcdefabcdef", "mine"]
+        );
+        assert!(vol.join("abcdefabcdef/bin/hx").exists());
+        // Again: nothing to do, nothing changes.
+        sh(&script);
+        assert_eq!(std::fs::read_dir(&vol).unwrap().count(), 4);
+    }
+
     #[test]
     fn outdated_keeps_current_and_foreign_names() {
         let names: Vec<String> = [
@@ -472,7 +589,10 @@ mod tests {
         assert!(p["HELIX_REV"].len() == 40 && p["STEEL_REV"].len() == 40);
         assert_eq!(stamp(), stamp());
         assert_eq!(stamp().len(), 12);
-        assert!(volume_mount().ends_with("target=/opt/hx-steel,readonly"));
+        assert_eq!(
+            volume_mount(),
+            "type=volume,source=devcontainer-hx-editor,target=/opt/dev.hx-editor,readonly"
+        );
     }
 
     #[test]

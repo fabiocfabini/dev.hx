@@ -194,17 +194,17 @@ fn run_start(root: &str, mode: &str, step: &(dyn Fn(&str) + Sync)) -> Result<Con
         host_ids: host_ids(),
     };
     dc_core::editor::ensure(&ctx)?;
-    let opts = UpOptions {
+    let opts = dc_core::editor::with_editor(UpOptions {
         rebuild: mode == "rebuild",
         no_cache: mode == "no-cache",
-        extra_mounts: vec![dc_core::editor::volume_mount()],
         ssh_agent: SSH_AGENT
             .load(Ordering::Relaxed)
             .then(dc_core::relay::host_agent)
             .flatten(),
         git_identity: dc_core::git::host_identity(Path::new(root)),
         git_credentials: GIT_CREDENTIALS.load(Ordering::Relaxed),
-    };
+        ..Default::default()
+    });
     let c = engine::up(&ctx, &spec, &opts)?;
     let helix = dc_core::sync::host_helix_dir();
     let cogs = dc_core::sync::host_cogs_dir();

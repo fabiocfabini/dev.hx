@@ -67,6 +67,9 @@ pub struct UpOptions {
     pub no_cache: bool,
     /// Extra `--mount` values (e.g. the editor volume).
     pub extra_mounts: Vec<String>,
+    /// A shell script run as root on every entry, before anything else runs
+    /// in the container (e.g. linking in the editor, see editor.rs).
+    pub root_setup: Option<String>,
     /// Host SSH agent socket to forward into the container (see agent.rs).
     pub ssh_agent: Option<PathBuf>,
     /// Identity env for the container's git (see git.rs).
@@ -604,6 +607,14 @@ pub fn up(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<Container, String>
         ssh_agent: false,
         git_credentials: false,
     };
+    if let Some(script) = &opts.root_setup {
+        ctx.run_logged(
+            ctx.cmd()
+                .args(["exec", "-u", "0", &c.id, "/bin/sh", "-c", script]),
+            None,
+        )
+        .map_err(|e| format!("setting up the container as root failed: {e}"))?;
+    }
     (ctx.step)("probing");
     let mut env = probe_env(ctx, &c, &spec.user_env_probe);
     if let (Some(probed), Some(image)) = (env.get("PATH"), container_env.get("PATH")) {

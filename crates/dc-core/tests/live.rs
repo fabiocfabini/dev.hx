@@ -222,10 +222,7 @@ fn editor_image_volume_and_user_setup() {
         step: &|s| eprintln!("step {s}"),
         host_ids: ids(),
     };
-    let opts = UpOptions {
-        extra_mounts: vec![dc_core::editor::volume_mount()],
-        ..Default::default()
-    };
+    let opts = dc_core::editor::with_editor(UpOptions::default());
     let c = engine::up(&rctx, &spec, &opts).expect("up");
     // A host config with one pure-Scheme plugin, one excluded and one native.
     let host = root.join("host");
@@ -285,6 +282,48 @@ fn editor_image_volume_and_user_setup() {
     )
     .unwrap();
     assert_eq!(run.trim(), "0", "errors in the container editor log");
+
+    // A new editor version: added to the volume, the same container is kept
+    // and linked to it. (A copy of this version stands in for the new one.)
+    let link = |c: &engine::Container| {
+        engine::exec_capture(&rctx, c, &["readlink".into(), "/opt/hx-steel".into()])
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let current = dc_core::editor::stamp();
+    assert_eq!(link(&c), format!("/opt/dev.hx-editor/{current}"));
+    let next = "0123456789ab";
+    sh(&format!(
+        "docker run --rm --mount type=volume,source={v},target=/vol --entrypoint /bin/sh {img} -c 'rm -rf /vol/{next} && cp -a /vol/{current} /vol/{next}'",
+        v = dc_core::editor::VOLUME,
+        img = dc_core::editor::image_tag()
+    ));
+    let next_opts = UpOptions {
+        root_setup: Some(dc_core::editor::link_script(next)),
+        ..opts.clone()
+    };
+    let c2 = engine::up(&rctx, &spec, &next_opts).expect("up with the next version");
+    assert_eq!(c2.id, c.id, "the container was recreated");
+    assert_eq!(link(&c2), format!("/opt/dev.hx-editor/{next}"));
+    let v = engine::exec_capture(
+        &rctx,
+        &c2,
+        &["/opt/hx-steel/bin/hx".into(), "--version".into()],
+    )
+    .unwrap();
+    assert!(v.contains("helix"), "{v}");
+    // Back to this version.
+    let c3 = engine::up(&rctx, &spec, &opts).expect("up again");
+    assert_eq!(
+        (c3.id.as_str(), link(&c3)),
+        (c.id.as_str(), format!("/opt/dev.hx-editor/{current}"))
+    );
+    sh(&format!(
+        "docker run --rm --mount type=volume,source={v},target=/vol --entrypoint /bin/sh {img} -c 'rm -rf /vol/{next}'",
+        v = dc_core::editor::VOLUME,
+        img = dc_core::editor::image_tag()
+    ));
     cleanup(&root);
 }
 
@@ -318,11 +357,10 @@ fn ssh_agent_forwarding() {
     ));
     let fingerprint = sh(&format!("ssh-keygen -lf {}.pub", key.display()));
     let fingerprint = fingerprint.split_whitespace().nth(1).unwrap().to_string();
-    let opts = UpOptions {
-        extra_mounts: vec![dc_core::editor::volume_mount()],
+    let opts = dc_core::editor::with_editor(UpOptions {
         ssh_agent: Some(agent.clone()),
         ..Default::default()
-    };
+    });
     let spec = dc_core::spec::load(
         &root,
         &dc_core::discovery::config_in(&root).unwrap(),
@@ -393,12 +431,11 @@ fn git_identity_and_credentials() {
         host_ids: ids(),
     };
     dc_core::editor::ensure(&ctx).expect("editor volume");
-    let opts = UpOptions {
-        extra_mounts: vec![dc_core::editor::volume_mount()],
+    let opts = dc_core::editor::with_editor(UpOptions {
         git_identity: dc_core::git::host_identity(&root),
         git_credentials: true,
         ..Default::default()
-    };
+    });
     let spec = dc_core::spec::load(
         &root,
         &dc_core::discovery::config_in(&root).unwrap(),

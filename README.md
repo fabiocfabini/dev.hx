@@ -43,7 +43,10 @@ Add the following to your `init.scm`:
 The first time you open a container, dev.hx builds the editor that runs inside containers
 (Helix and Steel at the same revisions as this plugin, plus the plugin itself). That takes 10–20 minutes, once per
 machine. The result is a Docker volume that every container mounts read-only, so nothing is
-installed into your project's image and later containers open in seconds.
+installed into your project's image and later containers open in seconds. After a plugin update,
+the new editor is built (about 100 s) and added to the same volume, next to the previous ones. Your
+containers keep everything you installed in them: they switch to the new editor the next time you
+open them.
 
 ## Usage
 
