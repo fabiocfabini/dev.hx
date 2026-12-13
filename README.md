@@ -65,24 +65,6 @@ current theme, `init.scm`/`helix.scm` and your Steel plugins, so it works like y
 host editor. Plugins with native libraries are skipped, because they were built for the
 host. **Language servers come from the container image.**
 
-Your host's SSH agent is forwarded too, so `git push`, `git fetch` and `ssh` work in the container
-with your keys, which never leave the host. In the container, `SSH_AUTH_SOCK` points to a socket
-that only the container user can open. The agent is relayed through `docker exec`, so this
-also works with Docker Desktop and with containers you opened before. It's in place before
-the lifecycle commands run, so `postCreateCommand` can clone private repositories.
-`:devcontainer-status` says whether it's on. Anything running in the container can ask
-your agent to sign while the host editor runs, the same as with `ssh -A`. Turn it off with
-`#:ssh-agent #f`.
-
-Git works with your identity and your HTTPS credentials. Commits made in the container use the
-`user.name` and `user.email` your host's git uses for the project. When git in the container needs a
-password or token for an HTTPS remote, it asks your host's git, so whatever stores your
-credentials on the host (`cache`, `store`, a keyring) answers. If the host has nothing stored,
-git asks in the container's terminal, and what you enter is saved on the host the same way a
-host login would be. The container's own git config is touched only to add the helper
-`/opt/hx-steel/bin/dc-git-credential`. As with the agent, anything in the container can ask for
-your stored credentials while the host editor runs; turn this off with `#:git-credentials #f`.
-
 Opening a workspace runs its Dockerfile and lifecycle commands. The first time, the reopen
 menu warns about this. **Choosing an action marks the workspace as trusted.**
 
