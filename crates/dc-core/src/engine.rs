@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::errors::context;
 use crate::spec::{Lifecycle, Source, Spec};
 
 pub const LABEL_FOLDER: &str = "devcontainer.local_folder";
@@ -111,59 +112,114 @@ impl Ctx<'_> {
         }
     }
 
-    /// Run with stdout+stderr appended to the log; Err holds the last lines.
+    /// Why `cmd` couldn't be started.
+    fn spawn_error(&self, cmd: &Command, e: std::io::Error) -> String {
+        if e.kind() == std::io::ErrorKind::NotFound && cmd.get_program() == self.docker.as_os_str()
+        {
+            crate::errors::docker_missing()
+        } else {
+            format!("`{}` couldn't be started: {e}", program_name(cmd))
+        }
+    }
+
+    /// Run with stdout+stderr appended to the log. Err says why it failed,
+    /// from this command's own output (stderr first: errors go there, and
+    /// it isn't ordered with stdout); callers say what was being done.
     pub fn run_logged(&self, cmd: &mut Command, stdin: Option<&[u8]>) -> Result<(), String> {
         self.log_line(&format!("$ {}", show(cmd)));
         let f = File::options()
             .create(true)
             .append(true)
             .open(self.log)
-            .map_err(|e| format!("cannot open log {}: {e}", self.log.display()))?;
-        let f2 = f.try_clone().map_err(|e| e.to_string())?;
-        cmd.stdout(f).stderr(f2);
+            .map_err(|e| format!("the log {} can't be written: {e}", self.log.display()))?;
+        // Where this command's output starts in the log.
+        let start = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut f2 = f.try_clone().map_err(|e| e.to_string())?;
+        cmd.stdout(f).stderr(Stdio::piped());
         cmd.stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         });
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot run {}: {e}", show(cmd)))?;
+        let mut child = cmd.spawn().map_err(|e| self.spawn_error(cmd, e))?;
+        // Copy stderr into the log, keeping its tail.
+        let mut err = child.stderr.take();
+        let tee = std::thread::spawn(move || {
+            const KEEP: usize = 64 * 1024;
+            let mut tail = Vec::new();
+            let mut buf = [0u8; 8192];
+            while let Some(Ok(n @ 1..)) = err.as_mut().map(|e| std::io::Read::read(e, &mut buf)) {
+                let _ = f2.write_all(&buf[..n]);
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > 2 * KEEP {
+                    tail.drain(..tail.len() - KEEP);
+                }
+            }
+            tail
+        });
         if let (Some(data), Some(mut si)) = (stdin, child.stdin.take()) {
             let _ = si.write_all(data);
         }
         let status = child.wait().map_err(|e| e.to_string())?;
+        let stderr = tee.join().unwrap_or_default();
         if status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "{} failed ({status}): {}",
-                program_name(cmd),
-                crate::failure_reason(&std::fs::read_to_string(self.log).unwrap_or_default())
-                    .unwrap_or_default()
-            ))
+            return Ok(());
         }
+        let stderr = String::from_utf8_lossy(&stderr);
+        if crate::errors::failure_reason(&stderr).is_some() {
+            return Err(crate::errors::reason(&stderr, status));
+        }
+        let log = std::fs::read(self.log).unwrap_or_default();
+        let output = String::from_utf8_lossy(log.get(start as usize..).unwrap_or_default());
+        Err(crate::errors::reason(&output, status))
     }
 
-    /// Run and capture stdout (stderr to the log).
+    /// Run and capture stdout. The command and its stderr go to the log; Err
+    /// says why it failed.
     fn capture(&self, cmd: &mut Command) -> Result<String, String> {
         let out = cmd
             .stdin(Stdio::null())
             .output()
-            .map_err(|e| format!("cannot run {}: {e}", show(cmd)))?;
-        if !out.stderr.is_empty() {
-            self.log_line(String::from_utf8_lossy(&out.stderr).trim_end());
+            .map_err(|e| self.spawn_error(cmd, e))?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if !stderr.trim().is_empty() {
+            if !out.status.success() {
+                self.log_line(&format!("$ {}", show(cmd)));
+            }
+            self.log_line(stderr.trim_end());
         }
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).to_string())
         } else {
-            Err(format!(
-                "{} failed: {}",
-                show(cmd),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))
+            Err(crate::errors::reason(&stderr, out.status))
         }
     }
+}
+
+/// Whether Docker can be used: a plain message if not (not installed, not
+/// running, no permission).
+pub fn check_docker(ctx: &Ctx) -> Result<(), String> {
+    let mut cmd = ctx.cmd();
+    cmd.args(["version", "--format", "{{.Server.Version}}"]);
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| ctx.spawn_error(&cmd, e))?;
+    if out.status.success() && !out.stdout.trim_ascii().is_empty() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    ctx.log_line(&format!("$ {}\n{}", show(&cmd), stderr.trim_end()));
+    Err(crate::errors::docker_problem(&stderr).unwrap_or_else(|| {
+        let why = stderr
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .map(crate::errors::tidy);
+        match why {
+            Some(w) => format!("Docker isn't working: {w}"),
+            None => "Docker isn't working.".into(),
+        }
+    }))
 }
 
 /// The program's file name and first argument, e.g. `docker build`.
@@ -193,17 +249,19 @@ pub fn image_name(spec: &Spec) -> String {
 
 /// The existing container for this workspace + config, if any.
 pub fn find(ctx: &Ctx, spec: &Spec) -> Result<Option<Existing>, String> {
-    let out = ctx.capture(ctx.cmd().args([
-        "ps",
-        "-a",
-        "--no-trunc",
-        "--filter",
-        &format!("label={LABEL_FOLDER}={}", spec.root.display()),
-        "--filter",
-        &format!("label={LABEL_CONFIG}={}", spec.config_file.display()),
-        "--format",
-        &format!("{{{{.ID}}}}\t{{{{.State}}}}\t{{{{.Label \"{LABEL_HASH}\"}}}}"),
-    ]))?;
+    let out = ctx
+        .capture(ctx.cmd().args([
+            "ps",
+            "-a",
+            "--no-trunc",
+            "--filter",
+            &format!("label={LABEL_FOLDER}={}", spec.root.display()),
+            "--filter",
+            &format!("label={LABEL_CONFIG}={}", spec.config_file.display()),
+            "--format",
+            &format!("{{{{.ID}}}}\t{{{{.State}}}}\t{{{{.Label \"{LABEL_HASH}\"}}}}"),
+        ]))
+        .map_err(|e| context("Looking for the container", e))?;
     Ok(out.lines().next().map(|l| {
         let mut f = l.split('\t');
         Existing {
@@ -284,7 +342,8 @@ fn ensure_image(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<String, Stri
                 .is_err()
             {
                 (ctx.step)("pulling");
-                ctx.run_logged(ctx.cmd().args(["pull", img]), None)?;
+                ctx.run_logged(ctx.cmd().args(["pull", img]), None)
+                    .map_err(|e| context(&format!("Pulling the image {img}"), e))?;
             }
             Ok(img.clone())
         }
@@ -309,7 +368,8 @@ fn ensure_image(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<String, Stri
                 c.arg("--no-cache").arg("--pull");
             }
             c.args(options).arg(context);
-            ctx.run_logged(&mut c, None)?;
+            ctx.run_logged(&mut c, None)
+                .map_err(|e| crate::errors::context("Building the image", e))?;
             Ok(tag)
         }
     }
@@ -367,7 +427,8 @@ fn uid_image(
             "-",
         ]),
         Some(UID_DOCKERFILE.as_bytes()),
-    )?;
+    )
+    .map_err(|e| context("Matching the container user's UID to yours", e))?;
     Ok(tag)
 }
 
@@ -554,20 +615,23 @@ pub fn up(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<Container, String>
     }
     if let (true, Some(e)) = (opts.rebuild || opts.no_cache || missing_mount, &existing) {
         (ctx.step)("removing");
-        ctx.run_logged(ctx.cmd().args(["rm", "-f", &e.id]), None)?;
+        ctx.run_logged(ctx.cmd().args(["rm", "-f", &e.id]), None)
+            .map_err(|e| context("Removing the old container", e))?;
         existing = None;
     }
     let (id, created, started, config_changed, image_for_user) = match existing {
         Some(e) => {
             if !e.running {
                 (ctx.step)("starting");
-                ctx.run_logged(ctx.cmd().args(["start", &e.id]), None)?;
+                ctx.run_logged(ctx.cmd().args(["start", &e.id]), None)
+                    .map_err(|e| context("Starting the container", e))?;
             }
             let img = ctx
                 .capture(
                     ctx.cmd()
                         .args(["inspect", "--format", "{{.Config.Image}}", &e.id]),
-                )?
+                )
+                .map_err(|e| context("Inspecting the container", e))?
                 .trim()
                 .to_string();
             (
@@ -591,7 +655,11 @@ pub fn up(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<Container, String>
             c.arg("run")
                 .args(run_args(spec, &run_image, &hash, &opts.extra_mounts));
             ctx.log_line(&format!("$ {}", show(&c)));
-            let id = ctx.capture(&mut c)?.trim().to_string();
+            let id = ctx
+                .capture(&mut c)
+                .map_err(|e| context("Creating the container", e))?
+                .trim()
+                .to_string();
             (id, true, true, false, image)
         }
     };
@@ -613,7 +681,7 @@ pub fn up(ctx: &Ctx, spec: &Spec, opts: &UpOptions) -> Result<Container, String>
                 .args(["exec", "-u", "0", &c.id, "/bin/sh", "-c", script]),
             None,
         )
-        .map_err(|e| format!("setting up the container as root failed: {e}"))?;
+        .map_err(|e| context("Preparing the container", e))?;
     }
     (ctx.step)("probing");
     let mut env = probe_env(ctx, &c, &spec.user_env_probe);
@@ -753,6 +821,7 @@ pub fn put_files(
         &["/bin/sh".into(), "-c".into(), script],
     ));
     ctx.run_logged(&mut cmd, Some(&bytes))
+        .map_err(|e| context("Copying your editor config into the container", e))
 }
 
 /// Run a short command in the container as the remote user; stdout.

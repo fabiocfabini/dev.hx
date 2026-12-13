@@ -480,3 +480,107 @@ fn git_identity_and_credentials() {
     std::env::remove_var("GIT_CONFIG_GLOBAL");
     cleanup(&root);
 }
+
+/// What users read when something goes wrong: plain messages, no commands.
+#[test]
+#[ignore]
+fn failures_read_plainly() {
+    let base = PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/dc-core-live/errors");
+    std::fs::create_dir_all(&base).unwrap();
+    let log = base.join("check.log");
+    let ctx_with = |docker: PathBuf| Ctx {
+        docker,
+        log: &log,
+        step: &|_| {},
+        host_ids: ids(),
+    };
+    let plain = |msg: &str| {
+        assert!(
+            !msg.contains("--filter") && !msg.contains("$ ") && !msg.contains("docker ps"),
+            "a command leaked into: {msg}"
+        );
+    };
+
+    // Docker not installed.
+    let e = engine::check_docker(&ctx_with("/nonexistent/docker".into())).unwrap_err();
+    assert_eq!(e, dc_core::errors::docker_missing());
+
+    // Docker not running: the CLI can't reach the daemon.
+    let down = base.join("docker-down");
+    std::fs::write(
+        &down,
+        "#!/bin/sh\nDOCKER_HOST=unix:///nonexistent.sock exec docker \"$@\"\n",
+    )
+    .unwrap();
+    sh(&format!("chmod +x {}", down.display()));
+    let e = engine::check_docker(&ctx_with(down.clone())).unwrap_err();
+    assert!(e.starts_with("Docker isn't running."), "{e}");
+    let root = scratch("err-down", r#"{ "image": "debian:bookworm-slim" }"#, None);
+    let spec = dc_core::spec::load(
+        &root,
+        &dc_core::discovery::config_in(&root).unwrap(),
+        &|k| std::env::var(k).ok(),
+    )
+    .unwrap();
+    let e = engine::find(&ctx_with(down), &spec).unwrap_err();
+    assert!(e.starts_with("Docker isn't running."), "{e}");
+
+    // An image that doesn't exist.
+    let root = scratch(
+        "err-pull",
+        r#"{ "image": "dchx-does-not-exist/nope:latest" }"#,
+        None,
+    );
+    cleanup(&root);
+    let e = up(&root, &UpOptions::default()).unwrap_err();
+    plain(&e);
+    assert!(e.starts_with("The image couldn't be pulled"), "{e}");
+
+    // A failing Dockerfile step.
+    let root = scratch(
+        "err-build",
+        r#"{ "build": { "dockerfile": "Dockerfile" } }"#,
+        Some("FROM debian:bookworm-slim\nRUN echo hi && false\n"),
+    );
+    cleanup(&root);
+    let e = up(&root, &UpOptions::default()).unwrap_err();
+    plain(&e);
+    assert_eq!(
+        e,
+        "Building the image failed: the step `echo hi && false` failed (exit code 1)"
+    );
+
+    // A failing lifecycle command: its own last words.
+    let root = scratch(
+        "err-life",
+        r#"{ "image": "debian:bookworm-slim",
+             "postCreateCommand": "echo some output; echo 'npm ERR! missing script: setup' >&2; exit 3" }"#,
+        None,
+    );
+    cleanup(&root);
+    let e = up(&root, &UpOptions::default()).unwrap_err();
+    plain(&e);
+    assert_eq!(
+        e,
+        "postCreateCommand failed: npm ERR! missing script: setup"
+    );
+    cleanup(&root);
+
+    // Docker Desktop: a folder it doesn't share.
+    if sh("docker info --format '{{.OperatingSystem}}'").contains("Docker Desktop") {
+        let root = PathBuf::from("/tmp/dc-core-live-unshared");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".devcontainer")).unwrap();
+        std::fs::write(
+            root.join(".devcontainer/devcontainer.json"),
+            r#"{ "image": "debian:bookworm-slim" }"#,
+        )
+        .unwrap();
+        cleanup(&root);
+        let e = up(&root, &UpOptions::default()).unwrap_err();
+        plain(&e);
+        assert!(e.starts_with("Docker can't access this folder"), "{e}");
+        cleanup(&root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

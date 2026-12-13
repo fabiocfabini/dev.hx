@@ -203,10 +203,14 @@ pub fn load(
     config_file: &Path,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Spec, String> {
-    let text = std::fs::read_to_string(config_file)
-        .map_err(|e| format!("cannot read {}: {e}", config_file.display()))?;
-    let raw = crate::jsonc::parse(&text)
-        .map_err(|e| format!("{} is not valid JSON: {e}", config_file.display()))?;
+    // As the user knows it: relative to the project.
+    let name = config_file
+        .strip_prefix(root)
+        .unwrap_or(config_file)
+        .display();
+    let text =
+        std::fs::read_to_string(config_file).map_err(|e| format!("{name} can't be read: {e}"))?;
+    let raw = crate::jsonc::parse(&text).map_err(|e| format!("{name} isn't valid JSON: {e}"))?;
     from_value(root, config_file, &raw, env)
 }
 

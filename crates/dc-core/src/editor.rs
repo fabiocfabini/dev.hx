@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::engine::{exec_args, put_files, Container, Ctx, UpOptions};
+use crate::errors::context;
 use crate::util::{fnv, hex16, Entry, SyncThemes};
 
 /// Where the editor is in a container: a link into VOLUME_TARGET.
@@ -64,6 +65,7 @@ const PLUGIN_FILES: &[(&str, &[u8])] = &[
     repo_file!("crates/dc-core/src/discovery.rs"),
     repo_file!("crates/dc-core/src/editor.rs"),
     repo_file!("crates/dc-core/src/engine.rs"),
+    repo_file!("crates/dc-core/src/errors.rs"),
     repo_file!("crates/dc-core/src/jsonc.rs"),
     repo_file!("crates/dc-core/src/paths.rs"),
     repo_file!("crates/dc-core/src/spec.rs"),
@@ -231,9 +233,9 @@ pub fn ensure(ctx: &Ctx) -> Result<String, String> {
         cmd.arg("--build-arg").arg(format!("JOBS={}", jobs(ctx)));
         cmd.arg("--build-arg").arg(format!("STAMP={stamp}"));
         cmd.arg("-");
-        let context = build_context().map_err(|e| e.to_string())?;
-        ctx.run_logged(&mut cmd, Some(&context))
-            .map_err(|e| format!("building the editor image failed: {e}"))?;
+        let build_ctx = build_context().map_err(|e| e.to_string())?;
+        ctx.run_logged(&mut cmd, Some(&build_ctx))
+            .map_err(|e| context("Building the editor (Helix for the container)", e))?;
     }
     (ctx.step)("installing-editor");
     ctx.run_logged(
@@ -249,7 +251,8 @@ pub fn ensure(ctx: &Ctx) -> Result<String, String> {
             &install_script(&stamp),
         ]),
         None,
-    )?;
+    )
+    .map_err(|e| context("Installing the editor into its Docker volume", e))?;
     prune_outdated(ctx);
     Ok(VOLUME.to_string())
 }
@@ -358,7 +361,8 @@ done
 rm -rf "$s/cached-modules"
 mkdir -p "$HOME/.config/helix""#
     );
-    crate::engine::exec_capture(ctx, c, &["/bin/sh".into(), "-c".into(), script])?;
+    crate::engine::exec_capture(ctx, c, &["/bin/sh".into(), "-c".into(), script])
+        .map_err(|e| context("Setting up the editor in the container", e))?;
     let Some(host) = host else {
         return put_files(
             ctx,

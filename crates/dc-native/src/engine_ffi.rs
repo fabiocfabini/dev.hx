@@ -122,6 +122,9 @@ pub fn container_state(root: String) -> String {
         step: &|_| {},
         host_ids: None,
     };
+    if let Err(e) = engine::check_docker(&ctx) {
+        return format!("error: {e}");
+    }
     match engine::find(&ctx, &spec) {
         Ok(None) => "absent".into(),
         Ok(Some(e)) => {
@@ -193,7 +196,21 @@ fn run_start(root: &str, mode: &str, step: &(dyn Fn(&str) + Sync)) -> Result<Con
         step,
         host_ids: host_ids(),
     };
-    dc_core::editor::ensure(&ctx)?;
+    engine::check_docker(&ctx)?;
+    // From here on the log has the details.
+    bring_up(&ctx, root, mode, &spec)
+        .map_err(|e| format!("{e}\n:devcontainer-log shows the details."))
+}
+
+/// The start job's steps once Docker is known to work.
+fn bring_up(
+    ctx: &Ctx,
+    root: &str,
+    mode: &str,
+    spec: &dc_core::spec::Spec,
+) -> Result<Container, String> {
+    let step = ctx.step;
+    dc_core::editor::ensure(ctx)?;
     let opts = dc_core::editor::with_editor(UpOptions {
         rebuild: mode == "rebuild",
         no_cache: mode == "no-cache",
@@ -205,7 +222,7 @@ fn run_start(root: &str, mode: &str, step: &(dyn Fn(&str) + Sync)) -> Result<Con
         git_credentials: GIT_CREDENTIALS.load(Ordering::Relaxed),
         ..Default::default()
     });
-    let c = engine::up(&ctx, &spec, &opts)?;
+    let c = engine::up(ctx, spec, &opts)?;
     let helix = dc_core::sync::host_helix_dir();
     let cogs = dc_core::sync::host_cogs_dir();
     let exclude = MIRROR_EXCLUDE.lock().unwrap().clone();
@@ -215,8 +232,8 @@ fn run_start(root: &str, mode: &str, step: &(dyn Fn(&str) + Sync)) -> Result<Con
         exclude: &exclude,
         themes: SyncThemes::Current,
     };
-    dc_core::editor::setup_user(&ctx, &c, Some(&mirror))?;
-    engine::attach(&ctx, &spec, &c)?;
+    dc_core::editor::setup_user(ctx, &c, Some(&mirror))?;
+    engine::attach(ctx, spec, &c)?;
     step("ready");
     Ok(c)
 }

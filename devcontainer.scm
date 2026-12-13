@@ -89,6 +89,20 @@
 (define (as-list v)
   (if (vector? v) (vector->list v) v))
 
+;; A dc-state result in words.
+(define (state-label state)
+  (string-append (cond
+                   [(starts-with? state "running") "running"]
+                   [(starts-with? state "stopped") "stopped"]
+                   [else "not created yet"])
+                 (if (ends-with? state "-changed")
+                     " (the configuration changed since; :devcontainer-rebuild applies it)"
+                     "")))
+
+;; The message of a dc-state "error: ..." result.
+(define (state-error state)
+  (substring state 7 (string-length state)))
+
 (define (inside-devcontainer?)
   (equal? (dc-env "HX_DEVCONTAINER") "1"))
 
@@ -184,9 +198,7 @@
        [(not (dc-job-done? job)) (poll! job)]
        [(dc-job-error job)
         (set! *phase* 'idle)
-        (dc-notify (string-append (dc-job-error job) "\n:devcontainer-log shows the full log.")
-                   #:severity 'error
-                   #:duration 12000)]
+        (dc-notify (dc-job-error job) #:severity 'error #:duration 12000)]
        [else (open-container-editor!)]))))
 
 (define (start! root mode)
@@ -231,7 +243,7 @@
                         (start! root mode))])
              (cond
                [(starts-with? state "error: ")
-                (dc-notify (substring state 7 (string-length state)) #:severity 'error #:duration 10000)]
+                (dc-notify (state-error state) #:severity 'error #:duration 10000)]
                [(and trusted? (equal? *default-action* 'attach)) (go "attach")]
                [else
                 (dc-menu (string-append "Dev Container: " (basename root))
@@ -281,8 +293,10 @@
          (if root
              (string-append "On the host. Workspace: "
                             root
-                            "\nContainer: "
-                            (dc-state root)
+                            (let ([state (dc-state root)])
+                              (if (starts-with? state "error: ")
+                                  (string-append "\nContainer: unknown\n" (state-error state))
+                                  (string-append "\nContainer: " (state-label state))))
                             "\nTrusted: "
                             (if (dc-trusted? root) "yes" "no")
                             (let ([agent (if *job* (dc-job-ssh-agent *job*) "")])
