@@ -89,6 +89,17 @@
 (define (as-list v)
   (if (vector? v) (vector->list v) v))
 
+;; The message of a caught error (without the quotes a string error gets).
+(define (error-text err)
+  (let* ([s (cond
+              [(string? err) err]
+              [(error-object? err) (error-object-message err)]
+              [else (to-string err)])]
+         [n (string-length s)])
+    (if (and (>= n 2) (starts-with? s "\"") (ends-with? s "\""))
+        (substring s 1 (- n 1))
+        s)))
+
 ;; A dc-state result in words.
 (define (state-label state)
   (string-append (cond
@@ -187,7 +198,13 @@
       (dc-notify "devcontainer.json or the Dockerfile changed since this container was built.\n:devcontainer-rebuild applies it."
                  #:severity 'warning
                  #:duration 8000))
-    (term-open! argv back-on-host!)))
+    (with-handler (lambda (err)
+                    (set! *phase* 'idle)
+                    (dc-notify (string-append "The container editor couldn't be started: "
+                                              (error-text err))
+                               #:severity 'error
+                               #:duration 10000))
+                  (term-open! argv back-on-host!))))
 
 (define (poll! job)
   (enqueue-thread-local-callback-with-delay
@@ -322,7 +339,12 @@
        (dc-notify "Can't reach the host editor; use C-\\ there." #:severity 'warning))]
     [(not (and *job* (dc-job-done? *job*) (not (dc-job-error *job*))))
      (dc-notify "Open the dev container first (:devcontainer-reopen)." #:severity 'warning)]
-    [else (term-pane-toggle! (lambda () (as-list (dc-job-shell-argv *job*))))]))
+    [else
+     (with-handler (lambda (err)
+                     (dc-notify (string-append "The container shell couldn't be started: " (error-text err))
+                                #:severity 'error
+                                #:duration 10000))
+                   (term-pane-toggle! (lambda () (as-list (dc-job-shell-argv *job*)))))]))
 
 ;;@doc
 ;; Open the resolved devcontainer.json in a buffer.

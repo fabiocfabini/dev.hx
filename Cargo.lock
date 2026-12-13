@@ -377,6 +377,7 @@ dependencies = [
  "dc-core",
  "portable-pty",
  "steel-core",
+ "tempfile",
  "vt100",
 ]
 

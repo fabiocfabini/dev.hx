@@ -94,8 +94,18 @@ pub struct Term(Arc<Mutex<State>>);
 impl Custom for Term {}
 
 impl Term {
-    /// `(term-spawn (list "prog" "arg" ...) rows cols)`
+    /// `(term-spawn (list "prog" "arg" ...) rows cols)`, in Helix's
+    /// current directory.
     fn spawn(argv: Vec<String>, rows: usize, cols: usize) -> Result<Term, String> {
+        Self::spawn_in(argv, rows, cols, std::env::current_dir().ok())
+    }
+
+    fn spawn_in(
+        argv: Vec<String>,
+        rows: usize,
+        cols: usize,
+        cwd: Option<std::path::PathBuf>,
+    ) -> Result<Term, String> {
         let (prog, args) = argv.split_first().ok_or("empty command")?;
         let size = PtySize {
             rows: rows.max(1) as u16,
@@ -106,9 +116,12 @@ impl Term {
         let pair = native_pty_system()
             .openpty(size)
             .map_err(|e| format!("openpty: {e}"))?;
-        let mut cmd = CommandBuilder::new(prog);
+        let path = std::env::var_os("PATH");
+        let program = resolve_program(prog, path.as_deref())
+            .ok_or_else(|| format!("`{prog}` wasn't found on your PATH"))?;
+        let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
-        if let Ok(cwd) = std::env::current_dir() {
+        if let Some(cwd) = cwd {
             cmd.cwd(cwd);
         }
         cmd.env("TERM", "xterm-256color");
@@ -303,6 +316,22 @@ impl Term {
     }
 }
 
+/// `prog` as a path: as given if it has a `/`, else the first executable
+/// file of that name on `path`. portable-pty would look in the current
+/// directory first, so a project with a `docker` folder ran that (and the
+/// child aborted, as portable-pty closes the pipe std reports exec errors on).
+fn resolve_program(prog: &str, path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if prog.contains('/') {
+        return Some(prog.into());
+    }
+    std::env::split_paths(path?)
+        .map(|dir| dir.join(prog))
+        .find(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
 fn wait_code(child: &mut (dyn Child + Send + Sync)) -> i32 {
     match child.wait() {
         Ok(status) => status.exit_code() as i32,
@@ -483,5 +512,61 @@ mod queries {
             b"\x1b[?62;22c\x1b[2;2R\x1b[?62;22c"
         );
         assert!(process(&mut p, b"plain text").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_programs_on_path_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            dir.path().join("a"),
+            dir.path().join("b"),
+            dir.path().join("c"),
+        );
+        // a: a directory of that name, b: a file that isn't executable,
+        // c: the program.
+        std::fs::create_dir_all(a.join("prog")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("prog"), "").unwrap();
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("prog"), "").unwrap();
+        std::fs::set_permissions(c.join("prog"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths([&a, &b, &c]).unwrap();
+        assert_eq!(resolve_program("prog", Some(&path)), Some(c.join("prog")));
+        assert_eq!(resolve_program("nope", Some(&path)), None);
+        assert_eq!(resolve_program("nope", None), None);
+        assert_eq!(
+            resolve_program("/usr/bin/env", None),
+            Some("/usr/bin/env".into())
+        );
+    }
+
+    /// A program the terminal runs is found on PATH, even when the current
+    /// directory has an entry of that name (a project with a `docker/`
+    /// folder couldn't open its container editor).
+    #[test]
+    fn programs_are_not_taken_from_the_current_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sh")).unwrap();
+        let t = Term::spawn_in(
+            vec!["sh".into(), "-c".into(), "echo started-ok".into()],
+            5,
+            40,
+            Some(dir.path().to_path_buf()),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while t.exit_code().is_none() {
+            assert!(std::time::Instant::now() < deadline, "no exit");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let screen = t.0.lock().unwrap().parser.screen().contents();
+        assert!(screen.contains("started-ok"), "{screen}");
+        assert_eq!(t.exit_code(), Some(0));
     }
 }
