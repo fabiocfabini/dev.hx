@@ -142,7 +142,6 @@ const PLUGIN_FILES: &[(&str, &[u8])] = &[
     repo_file!("cog.scm"),
     repo_file!("devcontainer.scm"),
     repo_file!("ui.scm"),
-    repo_file!("term.scm"),
     repo_file!("native.scm"),
     repo_file!("Cargo.lock"),
     repo_file!("crates/dc-core/Cargo.toml"),
@@ -164,9 +163,7 @@ const PLUGIN_FILES: &[(&str, &[u8])] = &[
     repo_file!("crates/dc-core/src/util.rs"),
     repo_file!("crates/dc-native/Cargo.toml"),
     repo_file!("crates/dc-native/src/lib.rs"),
-    repo_file!("crates/dc-native/src/keys.rs"),
     repo_file!("crates/dc-native/src/engine_ffi.rs"),
-    repo_file!("crates/dc-native/src/mouse.rs"),
 ];
 
 /// Workspace manifest for the build context (only the plugin's crates).
@@ -417,7 +414,9 @@ fn outdated(names: &[String], prefix: &str, current: &str) -> Vec<String> {
 }
 
 /// The managed init.scm/helix.scm for container users.
-const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n(require \"devcontainer-hx/devcontainer.scm\")\n(devcontainer-keymap-from-env!)\n";
+/// ddt is required here, not only by devcontainer.scm: Helix registers the
+/// typed commands (`:ddt-toggle`, ...) of modules init.scm requires itself.
+const INIT_SCM: &str = ";; managed-by: devcontainer.hx (rewritten on every entry)\n(require \"ddt/ddt.scm\")\n(require \"devcontainer-hx/devcontainer.scm\")\n(devcontainer-keymap-from-env!)\n";
 const HELIX_SCM: &str = ";; managed-by: devcontainer.hx\n";
 
 /// What to mirror from the host on entry.
@@ -735,7 +734,6 @@ mod tests {
             "Dockerfile",
             "plugin/Cargo.toml",
             "plugin/cog.scm",
-            "plugin/term.scm",
             "plugin/crates/dc-native/src/lib.rs",
         ] {
             assert!(

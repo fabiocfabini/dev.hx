@@ -11,7 +11,7 @@ dev.hx requires [Helix's Steel fork](https://github.com/mattwparas/helix), by `m
 ### Installation
 
 ```sh
-forge pkg install --git https://github.com/flpereir/dev.hx.git
+forge pkg install --git https://github.com/fabiocfabini/dev.hx.git
 ```
 
 ### Registration
@@ -19,12 +19,12 @@ forge pkg install --git https://github.com/flpereir/dev.hx.git
 Add the following to your `init.scm`:
 
 ```scheme
+(require "ddt/ddt.scm")
 (require "devcontainer-hx/devcontainer.scm")
 
 ;; Optional: settings (these are the defaults; see Configuration below)
 (devcontainer-configure! #:on-open 'toast
                          #:default-action 'ask
-                         #:shell-key #\\
                          #:notifications #t
                          #:container-exclude '()
                          #:ssh-agent #t
@@ -94,7 +94,6 @@ command yourself:
 | --- | --- | --- |
 | `#:on-open` | `'toast` | What happens when Helix starts in a folder with a Dev Container: `'toast` (a pop-up hint), `'ask` (open the reopen menu), `'nothing`. |
 | `#:default-action` | `'ask` | `'ask` shows the reopen menu, `'attach` skips it for trusted workspaces. |
-| `#:shell-key` | `#\\` | The key used with Ctrl to toggle the shell pane. It also works while the container editor has focus. With the default, the plugin binds `Ctrl+\` on the host too. |
 | `#:notifications` | `#t` | Show pop-up notifications (`#f`: status-line messages only). |
 | `#:container-exclude` | `'()` | Plugins (cog names, e.g. `'("xit")`) not to copy into the container. Their `require` lines in the copied `init.scm` are commented out. |
 | `#:container-grammars` | `'()` | Extra tree-sitter grammars for the container editor, by grammar name (e.g. `'("zig" "elixir")`). Built in: C, C++, CMake and their tooling, Python, Rust, Go, Scheme, shell, and common data and config formats (CSV, JSON, YAML, TOML, XML, INI, SQL, Markdown, HTML, Dockerfile, git files). Changing this list rebuilds the container editor the next time you open a container (a few minutes). |
@@ -120,6 +119,7 @@ dev.hx implements a subset of the Dev Container [spec](https://containers.dev/im
 - [Helix Steel fork](https://github.com/mattwparas/helix)
 - [Steel](https://github.com/mattwparas/steel)
 - [notify.hx](https://github.com/chuwy/notify.hx)
+- [ddt.hx](https://github.com/fabiocfabini/ddt.hx)
 - [Docker](https://www.docker.com/)
 
 ## AI Disclosure

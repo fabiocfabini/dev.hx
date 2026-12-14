@@ -1,5 +1,5 @@
 # devcontainer.hx editor image: the pinned Steel Helix, forge, the chosen
-# grammars, notify.hx and this plugin (with its native library),
+# grammars, notify.hx, ddt.hx and this plugin (with its native library),
 # all under /opt/hx-steel. Built once per machine; its content is copied into
 # a named volume that dev containers mount read-only.
 #
@@ -46,8 +46,9 @@ ENV STEEL_HOME=/opt/hx-steel/steel PATH=/opt/hx-steel/bin:$PATH
 COPY plugin /src/plugin
 RUN mkdir -p $STEEL_HOME && cd /src/plugin && forge install --force \
  && test -f $STEEL_HOME/native/libdc_native.so \
+ && test -f $STEEL_HOME/native/libddt_native.so \
  && ls $STEEL_HOME/native $STEEL_HOME/cogs \
- && t=$(echo $STEEL_HOME/target/*) && test -d "$t" \
+ && t=$STEEL_HOME/target/plugin && test -d "$t" \
  && CARGO_TARGET_DIR="$t" cargo build --release --locked -p dc-core -p dc-native --bins \
  && install -m 755 "$t/release/dc-relay" "$t/release/dc-git-credential" /opt/hx-steel/bin/ \
  && rm -rf $STEEL_HOME/cached-modules $STEEL_HOME/target /usr/local/cargo/registry/src

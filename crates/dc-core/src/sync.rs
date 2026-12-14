@@ -27,7 +27,7 @@ pub fn host_helix_dir() -> PathBuf {
 
 /// Cogs the container editor gets from its own volume (or that the fork
 /// writes itself at start); the host copies of these are never mirrored.
-pub const VOLUME_COGS: &[&str] = &["helix", "devcontainer-hx", "notify"];
+pub const VOLUME_COGS: &[&str] = &["helix", "devcontainer-hx", "notify", "ddt"];
 
 /// Largest single file copied from a host cog.
 const MAX_COG_FILE: u64 = 4 << 20;

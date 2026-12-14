@@ -15,16 +15,16 @@
 ;;   (devcontainer-configure! #:on-open 'toast        ; 'toast | 'ask | 'nothing
 ;;                            #:default-action 'ask   ; 'ask | 'attach
 ;;                            #:notifications #t
-;;                            #:shell-key #\\       ; C-<key> toggles the shell pane
 ;;                            #:container-exclude '()  ; host plugins not to copy in
 ;;                            #:container-grammars '() ; extra grammars, e.g. '("zig")
 ;;                            #:ssh-agent #t        ; forward the host's SSH agent
 ;;                            #:git-credentials #t) ; container git asks the host's git
 ;; Optional keymap, Space x <key> (or another prefix under Space):
 ;;   (devcontainer-keymap!)                 ; or (devcontainer-keymap! #:prefix "d")
-;; With the default key the plugin also binds C-\ in the host editor's
-;; normal mode; with another key, bind it yourself, e.g.
-;;   (keymap (global) (normal (C-t ":devcontainer-shell")))
+;;
+;; The container's editor and shell run in ddt, the drop-down terminal. While
+;; the container editor is open, ddt's key (C-\ by default, see
+;; ddt-configure!) opens a shell in the container instead of on the host.
 
 (require "helix/misc.scm")
 (require "helix/editor.scm")
@@ -34,7 +34,7 @@
 (require (prefix-in helix. "helix/commands.scm"))
 (require "devcontainer-hx/ui.scm")
 (require "devcontainer-hx/native.scm")
-(require "devcontainer-hx/term.scm")
+(require "ddt/ddt.scm")
 
 (provide devcontainer-reopen
          devcontainer-rebuild
@@ -53,20 +53,16 @@
 
 (define *on-open* 'toast)
 (define *default-action* 'ask)
-(define *shell-key* #\\)
 
 ;;@doc
 ;; Configure devcontainer.hx (all keys optional).
 (define (devcontainer-configure! #:on-open [on-open *on-open*]
                                  #:default-action [default-action *default-action*]
                                  #:notifications [notifications #t]
-                                 #:shell-key [shell-key #\\]
                                  #:container-exclude [container-exclude '()]
                                  #:container-grammars [container-grammars '()]
                                  #:ssh-agent [ssh-agent #t]
                                  #:git-credentials [git-credentials #t])
-  (set! *shell-key* shell-key)
-  (term-set-host-key! shell-key)
   (set! *on-open* on-open)
   (set! *default-action* default-action)
   (dc-notifications-enabled! notifications)
@@ -207,7 +203,13 @@
                                               (error-text err))
                                #:severity 'error
                                #:duration 10000))
-                  (term-open! argv back-on-host!))))
+                  (ddt-open-fullscreen! argv
+                                        back-on-host!
+                                        ;; :devcontainer-shell in the container editor.
+                                        #:on-request
+                                        (lambda (name)
+                                          (when (equal? name "shell")
+                                            (devcontainer-shell)))))))
 
 (define (poll! job)
   (enqueue-thread-local-callback-with-delay
@@ -330,24 +332,30 @@
              (string-append "On the host. No dev container config above " (get-helix-cwd)))))
    #:duration 8000))
 
+;; The container has been started (or attached to) without errors.
+(define (container-ready?)
+  (and *job* (dc-job-done? *job*) (not (dc-job-error *job*))))
+
+;; While the container editor is open, ddt's toggle key opens a shell in the
+;; container. Its shells stay in ddt's tabs after you return to the host.
+(ddt-register-profile! "container"
+                       #:label "container"
+                       #:argv (lambda () (as-list (dc-job-shell-argv *job*)))
+                       #:active? (lambda () (and (equal? *phase* 'in-container) (container-ready?))))
+
 ;;@doc
-;; Show or hide a login shell in this project's dev container, docked at the
-;; bottom (C-\ does the same, also from inside the container editor). The
-;; container must have been opened with :devcontainer-reopen.
+;; Show or hide a login shell in this project's dev container, in ddt's
+;; drop-down terminal (ddt's key does the same while the container editor is
+;; open). The container must have been opened with :devcontainer-reopen.
 (define (devcontainer-shell)
   (cond
     [(inside-devcontainer?)
-     ;; The host editor draws this editor and owns the shell pane: ask it.
-     (unless (dc-request-host! "shell")
-       (dc-notify "Can't reach the host editor; use C-\\ there." #:severity 'warning))]
-    [(not (and *job* (dc-job-done? *job*) (not (dc-job-error *job*))))
+     ;; The host editor draws this editor and owns the terminal: ask it.
+     (unless (ddt-request-host! "shell")
+       (dc-notify "Can't reach the host editor." #:severity 'warning))]
+    [(not (container-ready?))
      (dc-notify "Open the dev container first (:devcontainer-reopen)." #:severity 'warning)]
-    [else
-     (with-handler (lambda (err)
-                     (dc-notify (string-append "The container shell couldn't be started: " (error-text err))
-                                #:severity 'error
-                                #:duration 10000))
-                   (term-pane-toggle! (lambda () (as-list (dc-job-shell-argv *job*)))))]))
+    [else (ddt-toggle-profile! "container")]))
 
 ;;@doc
 ;; Open the resolved devcontainer.json in a buffer.
@@ -401,10 +409,10 @@
 
 (define (on-start!)
   (push-status-element! 'left (badge-element))
-  (term-set-host-key-handler! devcontainer-shell)
-  ;; C-\ arrives as C-4 from most terminals (legacy encoding).
-  (when (and (not (inside-devcontainer?)) (equal? *shell-key* #\\))
-    (keymap (global) (normal (C-4 ":devcontainer-shell"))))
+  ;; In the container editor, ddt's key never arrives (the host's ddt takes
+  ;; it), but :ddt-toggle typed there should still open the host's terminal.
+  (when (inside-devcontainer?)
+    (ddt-set-delegate! devcontainer-shell))
   (cond
     [(inside-devcontainer?)
      (dc-notify (string-append "Dev Container ready: "

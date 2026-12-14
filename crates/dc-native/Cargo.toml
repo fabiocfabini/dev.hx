@@ -3,7 +3,7 @@ name = "dc-native"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "devcontainer.hx native Steel module: container engine + embedded terminal"
+description = "devcontainer.hx native Steel module: the container engine"
 
 [lib]
 name = "dc_native"
@@ -15,8 +15,4 @@ dc-core = { path = "../dc-core" }
 # the dylib's ABI won't match: see PINS STEEL_REV and the fork's Cargo.toml.
 steel-core = { git = "https://github.com/mattwparas/steel.git", rev = "b4c8eb61d75926527ef56a15d61ef09cc7a1bbc2", features = ["anyhow", "dylibs", "sync", "biased", "imbl"] }
 abi_stable = "0.11.1"
-portable-pty = "0.8"
-vt100 = "0.15"
 
-[dev-dependencies]
-tempfile = "3"

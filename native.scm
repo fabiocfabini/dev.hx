@@ -1,18 +1,6 @@
 ;; devcontainer.hx: the native library (dc-native), loaded once.
 (#%require-dylib "libdc_native"
-                 (only-in term-spawn
-                          term-key!
-                          term-mouse!
-                          term-take-request!
-                          dc-request-host!
-                          term-paste!
-                          term-resize!
-                          term-take-dirty!
-                          term-exit-code
-                          term-cursor
-                          term-runs
-                          term-kill!
-                          dc-find-root
+                 (only-in dc-find-root
                           dc-config-file
                           dc-trusted?
                           dc-trust!
@@ -33,19 +21,7 @@
                           dc-set-container-exclude!
                           dc-set-container-grammars!))
 
-(provide term-spawn
-         term-key!
-         term-mouse!
-         term-take-request!
-         dc-request-host!
-         term-paste!
-         term-resize!
-         term-take-dirty!
-         term-exit-code
-         term-cursor
-         term-runs
-         term-kill!
-         dc-find-root
+(provide dc-find-root
          dc-config-file
          dc-trusted?
          dc-trust!
