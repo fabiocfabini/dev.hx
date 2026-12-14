@@ -5,7 +5,7 @@
 ;; container's editor and shell run in.
 (define dependencies
   '((#:name notify #:git-url "https://github.com/chuwy/notify.hx.git" #:sha "0a328073e6d3e5041346374ae747c275ab8ce746")
-    (#:name ddt #:git-url "https://github.com/fabiocfabini/ddt.hx.git" #:sha "a6100d0c293c651be577a49145fd7b8e91cc5d72")))
+    (#:name ddt #:git-url "https://github.com/fabiocfabini/ddt.hx.git" #:sha "0217ef9c305aadeae0bb1b88aa963097acd72a75")))
 
 ;; The native library (dc-native): the container engine. forge builds it
 ;; with cargo-steel-lib into $STEEL_HOME/native.
