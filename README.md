@@ -47,7 +47,7 @@ open them.
 | Command | Function |
 | --- | --- |
 | `:devcontainer-reopen` | Open the project's container (Attach / Rebuild / Rebuild without cache) and run its editor here. |
-| `:devcontainer-shell` or `Ctrl+\` | Show or hide a shell in the container, docked at the bottom. |
+| `:devcontainer-shell` or `Alt+k` | Show or hide a shell in the container, docked at the bottom. |
 | `:devcontainer-rebuild` | Inside the container editor: quit and rebuild the container. |
 | `:devcontainer-reopen-local` | Inside the container editor: go back to the host editor. |
 | `:devcontainer-status` | Show plugin status information. |

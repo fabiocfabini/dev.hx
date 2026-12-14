@@ -409,8 +409,8 @@
 
 (define (on-start!)
   (push-status-element! 'left (badge-element))
-  ;; In the container editor, ddt's key never arrives (the host's ddt takes
-  ;; it), but :ddt-toggle typed there should still open the host's terminal.
+  ;; In the container editor, ddt's keys never arrive (the host's ddt takes
+  ;; them), but :ddt-grow typed there should still open the host's terminal.
   (when (inside-devcontainer?)
     (ddt-set-delegate! devcontainer-shell))
   (cond
