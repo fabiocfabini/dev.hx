@@ -8,16 +8,10 @@ A [Helix](https://helix-editor.com) plugin that integrates with your project's [
 
 dev.hx requires [Helix's Steel fork](https://github.com/mattwparas/helix), by `mattwparas`, and **Docker**. It may work with other container runtimes such as Podman, but this hasn't been tested.
 
-### From Registry
-
-_TBD_
-
-### From Source
+### Installation
 
 ```sh
-git clone https://github.com/flpereir/dev.hx.git
-cd dev.hx
-forge install
+forge pkg install --git https://github.com/flpereir/dev.hx.git
 ```
 
 ### Registration
